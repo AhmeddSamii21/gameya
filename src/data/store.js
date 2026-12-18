@@ -1,14 +1,34 @@
-// All data access lives here. The UI never touches localStorage directly.
-// Later this file can be swapped for a backend without rewriting the UI.
+// All data access lives here. The ledger lives in Firestore at
+// ledgers/family, which is the single source of truth — the UI updates
+// only come from the snapshot listener, never from local state edits.
+// The UI never touches Firebase directly; only this file (and
+// firebase.js for the db/auth instances) may import firebase.
 
-const KEY = "gameya:v1";
+import {
+  doc,
+  onSnapshot,
+  getDoc,
+  setDoc,
+  updateDoc,
+} from "firebase/firestore";
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  GoogleAuthProvider,
+  signOut,
+} from "firebase/auth";
+import { db, auth } from "./firebase";
+
+const ledgerRef = doc(db, "ledgers", "family");
+
+export const MANAGER_EMAIL = "ahmedsamiiv@gmail.com";
 
 function seedState() {
   return {
     monthlyAmount: 2000,
     currentMonth: 4,
     currentMonthLabel: "ديسمبر",
-    lastUpdated: new Date().toISOString(),
+    lastUpdated: Date.now(),
     members: [
       { id: "m1", name: "محمد علي" },
       { id: "m2", name: "منى حسن" },
@@ -27,29 +47,47 @@ function seedState() {
   };
 }
 
-function save(state) {
-  localStorage.setItem(KEY, JSON.stringify(state));
+// Listen to the ledger document. Calls onData(state) on every change and
+// returns the unsubscribe function. If the document does not exist yet,
+// onData receives the seed state with needsSetup: true (demo data) and
+// nothing is written — visitors never create the document.
+export function subscribeLedger(onData, onError) {
+  return onSnapshot(
+    ledgerRef,
+    (snap) => {
+      if (!snap.exists()) {
+        onData({ ...seedState(), needsSetup: true });
+      } else {
+        onData({ ...snap.data(), needsSetup: false });
+      }
+    },
+    (error) => {
+      if (onError) onError(error);
+    },
+  );
 }
 
-export function getState() {
-  const raw = localStorage.getItem(KEY);
-  if (!raw) {
-    const state = seedState();
-    save(state);
-    return state;
-  }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    const state = seedState();
-    save(state);
-    return state;
+// Called only after the manager signs in. Creates the document with the
+// seed state if it still does not exist.
+export async function ensureSeeded() {
+  const snap = await getDoc(ledgerRef);
+  if (!snap.exists()) {
+    await setDoc(ledgerRef, { ...seedState(), lastUpdated: Date.now() });
   }
 }
 
-export function markPaid(memberId) {
-  const state = getState();
+// Read the current stored state (used before a write so the write is based
+// on the latest document, not on possibly stale local state).
+async function readLedger() {
+  const snap = await getDoc(ledgerRef);
+  if (snap.exists()) return { exists: true, state: snap.data() };
+  return { exists: false, state: seedState() };
+}
+
+export async function markPaid(memberId) {
+  const { exists, state } = await readLedger();
   const month = state.currentMonth;
+  if (!state.payments) state.payments = {};
   if (!state.payments[month]) state.payments[month] = {};
   state.payments[month][memberId] = true;
 
@@ -60,15 +98,23 @@ export function markPaid(memberId) {
     delete member.statusTone;
   }
 
-  state.lastUpdated = new Date().toISOString();
-  save(state);
-  return state;
+  const updated = {
+    members: state.members,
+    payments: state.payments,
+    lastUpdated: Date.now(),
+  };
+  if (exists) {
+    await updateDoc(ledgerRef, updated);
+  } else {
+    await setDoc(ledgerRef, { ...state, ...updated });
+  }
 }
 
-export function addMember(name) {
-  const state = getState();
+export async function addMember(name) {
   const cleanName = name.trim();
-  if (!cleanName) return state;
+  if (!cleanName) return;
+
+  const { exists, state } = await readLedger();
 
   // Next free id like "m11", "m12", ...
   const used = new Set(state.members.map((m) => m.id));
@@ -76,9 +122,33 @@ export function addMember(name) {
   while (used.has("m" + n)) n += 1;
 
   state.members.push({ id: "m" + n, name: cleanName });
-  state.lastUpdated = new Date().toISOString();
-  save(state);
-  return state;
+
+  const updated = {
+    members: state.members,
+    payments: state.payments,
+    lastUpdated: Date.now(),
+  };
+  if (exists) {
+    await updateDoc(ledgerRef, updated);
+  } else {
+    await setDoc(ledgerRef, { ...state, ...updated });
+  }
+}
+
+// ---------- Manager auth ----------
+
+// Subscribe to auth state. Calls back with the signed-in user or null.
+// Returns the unsubscribe function.
+export function subscribeAuth(onChange) {
+  return onAuthStateChanged(auth, onChange);
+}
+
+export function signInManager() {
+  return signInWithPopup(auth, new GoogleAuthProvider());
+}
+
+export function signOutManager() {
+  return signOut(auth);
 }
 
 // Small helpers used by several screens.

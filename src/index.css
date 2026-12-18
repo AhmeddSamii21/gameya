@@ -277,8 +277,8 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
 
 .table-row {
   display: grid;
-  grid-template-columns: 24px 1fr 72px 60px;
-  column-gap: 12px;
+  grid-template-columns: 20px 1fr 60px 48px 44px;
+  column-gap: 10px;
   align-items: center;
   padding: 10px 8px;
 }
@@ -287,6 +287,7 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
   color: var(--muted);
   font-size: 13px;
   border-bottom: 1px solid var(--line);
+  white-space: nowrap;
 }
 
 .body-row { min-height: 52px; border-radius: 0; }
@@ -297,7 +298,7 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
 
 .num { color: var(--muted); font-size: 14px; text-align: center; }
 
-.t-name { font-weight: 600; }
+.t-name { font-weight: 600; white-space: nowrap; }
 .t-role { color: var(--muted); font-size: 14px; white-space: nowrap; }
 
 .status-paid { color: var(--paid); font-weight: 600; white-space: nowrap; text-align: end; }
@@ -479,6 +480,158 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
   outline-offset: 2px;
 }
 
+/* ---------- Manager auth, banners, share, toast, loading ---------- */
+.auth-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.manager-btn {
+  min-height: 40px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.manager-btn:active { background: var(--primary-dark); }
+
+.manager-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 14px;
+  border-radius: 999px;
+  background: var(--paid-tint);
+  color: var(--paid);
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.manager-note { color: var(--amber); font-size: 14px; font-weight: 500; }
+
+.signout-btn {
+  min-height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--card);
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.error-banner {
+  background: var(--unpaid-tint);
+  color: var(--unpaid);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 14px;
+  line-height: 1.6;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.retry-btn {
+  min-height: 40px;
+  padding: 0 18px;
+  border: none;
+  border-radius: var(--radius-btn);
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.retry-btn:active { background: var(--primary-dark); }
+
+.demo-banner {
+  margin: 0;
+  background: var(--you-bg);
+  color: var(--you-text);
+  border-radius: 14px;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.share-row-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
+  border: none;
+  background: var(--primary-tint);
+  color: var(--primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.loading-wrap {
+  flex: 1;
+  min-height: 60vh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  text-align: center;
+}
+
+.spinner {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 4px solid var(--primary-tint);
+  border-top-color: var(--primary);
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.loading-text { margin: 0; color: var(--muted); font-size: 16px; }
+
+.toast {
+  position: fixed;
+  bottom: 92px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 40px);
+  background: var(--ink);
+  color: #fff;
+  padding: 10px 18px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.5;
+  text-align: center;
+  box-shadow: var(--shadow-card);
+  z-index: 40;
+  animation: toast-in 0.2s ease-out;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(8px); }
+  to { opacity: 1; transform: translateX(-50%) translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner { animation: none; }
+  .toast { animation: none; }
+}
+
 /* ---------- Desktop fluid layout (option B) ----------
    Below 900px the home grid wrappers are transparent (display: contents),
    so the mobile single column stays exactly as before. Nothing above
@@ -535,7 +688,7 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
 
   /* Members */
   .table-row {
-    grid-template-columns: 24px 1fr 120px 100px;
+    grid-template-columns: 24px 1fr 120px 100px 44px;
     column-gap: 12px;
   }
 
@@ -560,6 +713,7 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
   }
 
   .page-view .view-head { grid-column: 1 / -1; }
+  .page-view .demo-banner, .page-view .error-banner { grid-column: 1 / -1; }
   .page-view .slip-card { grid-column: 1; min-width: 0; }
   .page-view .roles-card { grid-column: 2; min-width: 0; }
   .page-view .updated-text { grid-column: 1 / -1; width: 100%; }

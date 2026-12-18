@@ -1,4 +1,4 @@
-import { NavLink, useNavigate } from "react-router-dom";
+import { NavLink } from "react-router-dom";
 
 // --- Small inline SVG icons (stroke 1.8, round caps) ---
 
@@ -22,10 +22,39 @@ export function EyeIcon() {
   );
 }
 
+// --- Banners (loading errors and demo data) ---
+
+export function ErrorBanner({ onRetry }) {
+  return (
+    <div className="error-banner" role="alert">
+      <span>مش قادرين نوصل للدفتر دلوقتي، اتأكد من النت وحاول تاني</span>
+      <button type="button" className="retry-btn" onClick={onRetry}>
+        حاول تاني
+      </button>
+    </div>
+  );
+}
+
+export function DemoBanner() {
+  return (
+    <p className="demo-banner">
+      دي بيانات تجريبية — الدفتر الحقيقي هيتجهز أول ما المدير يسجّل دخول
+    </p>
+  );
+}
+
 // --- Shared header for the 3 tab screens ---
 
-export function Header({ state }) {
-  const navigate = useNavigate();
+export function Header({
+  state,
+  needsSetup,
+  loadError,
+  onRetry,
+  authMode,
+  onSignIn,
+  onSignOut,
+  onShareRoot,
+}) {
   return (
     <header className="top-head">
       <div className="top-row">
@@ -39,11 +68,34 @@ export function Header({ state }) {
           type="button"
           className="icon-btn"
           aria-label="مشاركة"
-          onClick={() => navigate("/view")}
+          onClick={onShareRoot}
         >
           <ShareIcon />
         </button>
       </div>
+
+      <div className="auth-row">
+        {authMode === "manager" ? (
+          <>
+            <span className="manager-pill">المدير</span>
+            <button type="button" className="signout-btn" onClick={onSignOut}>
+              خروج
+            </button>
+          </>
+        ) : authMode === "other" ? (
+          <>
+            <span className="manager-note">الحساب ده مش المدير</span>
+            <button type="button" className="signout-btn" onClick={onSignOut}>
+              خروج
+            </button>
+          </>
+        ) : (
+          <button type="button" className="manager-btn" onClick={onSignIn}>
+            دخول المدير
+          </button>
+        )}
+      </div>
+
       <nav className="tabs" aria-label="التنقل الرئيسي">
         <NavLink to="/" end className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
           الشهر ده
@@ -55,6 +107,10 @@ export function Header({ state }) {
           الجدول
         </NavLink>
       </nav>
+
+      {loadError && <ErrorBanner onRetry={onRetry} />}
+
+      {needsSetup && <DemoBanner />}
     </header>
   );
 }
@@ -84,7 +140,7 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
   const note = member.statusNote || "لسه ما دفعش";
   const tone = member.statusTone || "muted";
   return (
@@ -94,9 +150,11 @@ export function MemberRow({ member, amountLabel, onPay }) {
         <span className={`member-note tone-${tone}`}>{note}</span>
       </div>
       <span className="member-amount">{amountLabel}</span>
-      <button type="button" className="pay-btn" onClick={() => onPay(member.id)}>
-        سجّل
-      </button>
+      {canEdit && (
+        <button type="button" className="pay-btn" onClick={() => onPay(member.id)}>
+          سجّل
+        </button>
+      )}
     </div>
   );
 }

@@ -1,6 +1,17 @@
-import { useState } from "react";
-import { HashRouter, Routes, Route, useNavigate, useSearchParams } from "react-router-dom";
-import { getState, markPaid, addMember, isPaid, formatMoney } from "./data/store";
+import { useState, useEffect, useRef, useCallback } from "react";
+import { HashRouter, Routes, Route, useSearchParams } from "react-router-dom";
+import {
+  subscribeLedger,
+  markPaid,
+  addMember,
+  isPaid,
+  formatMoney,
+  subscribeAuth,
+  signInManager,
+  signOutManager,
+  ensureSeeded,
+  MANAGER_EMAIL,
+} from "./data/store";
 import {
   Header,
   StampCircle,
@@ -9,12 +20,57 @@ import {
   BottomButton,
   ShareIcon,
   EyeIcon,
+  ErrorBanner,
+  DemoBanner,
 } from "./components";
+
+const WRITE_ERROR = "حصلت مشكلة، المحاولة ما اتحفظتش";
+
+function rootLink() {
+  return window.location.origin + window.location.pathname;
+}
+
+function memberLink(memberId) {
+  return rootLink() + "#/view?m=" + memberId;
+}
+
+// Share with the native sheet when available, otherwise copy the link
+// and confirm with a toast.
+async function shareOrCopy(url, toastText, showToast) {
+  if (navigator.share) {
+    try {
+      await navigator.share({ url });
+      return;
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      // fall through to copying
+    }
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    showToast(toastText);
+    return;
+  } catch {
+    // fallback for contexts where the clipboard API is unavailable
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand("copy");
+    document.body.removeChild(ta);
+    showToast(toastText);
+  } catch {
+    showToast(WRITE_ERROR);
+  }
+}
 
 // ---------- Home: "/" ----------
 
-function Home({ state, onPay }) {
-  const navigate = useNavigate();
+function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
   const month = state.currentMonth;
   const paidMembers = state.members.filter((m) => isPaid(state, m.id, month));
   const unpaidMembers = state.members.filter((m) => !isPaid(state, m.id, month));
@@ -23,7 +79,7 @@ function Home({ state, onPay }) {
 
   return (
     <div className="page page-home">
-      <Header state={state} />
+      <Header state={state} {...headerProps} />
 
       <div className="home-grid">
         <section className="card">
@@ -76,6 +132,7 @@ function Home({ state, onPay }) {
                   member={member}
                   amountLabel={`${formatMoney(amount)} ج`}
                   onPay={onPay}
+                  canEdit={canEdit}
                 />
               ))
             )}
@@ -86,7 +143,7 @@ function Home({ state, onPay }) {
       <BottomButton
         label="ابعت الدفتر للأعضاء"
         icon={<ShareIcon />}
-        onClick={() => navigate("/view")}
+        onClick={onShareRoot}
       />
     </div>
   );
@@ -94,24 +151,26 @@ function Home({ state, onPay }) {
 
 // ---------- Members: "/members" ----------
 
-function Members({ state, onAdd }) {
+function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const month = state.currentMonth;
   const paidCount = state.members.filter((m) => isPaid(state, m.id, month)).length;
   const unpaidCount = state.members.length - paidCount;
 
-  function submit(e) {
+  async function submit(e) {
     e.preventDefault();
     if (!name.trim()) return;
-    onAdd(name);
-    setName("");
-    setOpen(false);
+    const ok = await onAdd(name);
+    if (ok) {
+      setName("");
+      setOpen(false);
+    }
   }
 
   return (
     <div className="page">
-      <Header state={state} />
+      <Header state={state} {...headerProps} />
 
       <div className="chips">
         <span className="chip chip-paid">{paidCount} دفعوا</span>
@@ -124,6 +183,7 @@ function Members({ state, onAdd }) {
           <span>العضو</span>
           <span>الدور</span>
           <span>الشهر ده</span>
+          <span />
         </div>
         {state.members.map((member, index) => {
           const role =
@@ -140,12 +200,20 @@ function Members({ state, onAdd }) {
               <span className={paid ? "status-paid" : "status-unpaid"}>
                 {paid ? "دفع" : "لسه"}
               </span>
+              <button
+                type="button"
+                className="share-row-btn"
+                aria-label={`مشاركة لينك ${member.name}`}
+                onClick={() => onShareMember(member)}
+              >
+                <ShareIcon />
+              </button>
             </div>
           );
         })}
       </section>
 
-      {open && (
+      {open && canEdit && (
         <form className="card add-form" onSubmit={submit}>
           <label className="add-label" htmlFor="new-member-name">
             اسم العضو الجديد
@@ -177,17 +245,17 @@ function Members({ state, onAdd }) {
         </form>
       )}
 
-      <BottomButton label="إضافة عضو" onClick={() => setOpen(true)} />
+      {canEdit && <BottomButton label="إضافة عضو" onClick={() => setOpen(true)} />}
     </div>
   );
 }
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state }) {
+function Schedule({ state, headerProps }) {
   return (
     <div className="page">
-      <Header state={state} />
+      <Header state={state} {...headerProps} />
       <section className="card card-list schedule-card">
         {state.members.map((member, index) => (
           <div
@@ -206,7 +274,7 @@ function Schedule({ state }) {
 
 // ---------- Member view: "/view?m=<memberId>" ----------
 
-function MemberView({ state }) {
+function MemberView({ state, needsSetup, loadError, onRetry }) {
   const [params] = useSearchParams();
   const wanted = params.get("m") || "m9";
   const member =
@@ -242,6 +310,9 @@ function MemberView({ state }) {
           عرض فقط
         </span>
       </header>
+
+      {loadError && <ErrorBanner onRetry={onRetry} />}
+      {needsSetup && <DemoBanner />}
 
       <section className="card slip-card">
         <p className="small-muted">ورقة {member.name}</p>
@@ -294,25 +365,214 @@ function MemberView({ state }) {
 // ---------- App root ----------
 
 export default function App() {
-  const [state, setState] = useState(() => getState());
+  const [state, setState] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [retryNonce, setRetryNonce] = useState(0);
+  const [user, setUser] = useState(null);
+  const [toast, setToast] = useState(null);
+  const toastTimer = useRef(null);
 
-  function handlePay(id) {
-    setState(markPaid(id));
+  const showToast = useCallback((msg) => {
+    setToast(msg);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 2800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  // Ledger subscription: the document in Firestore is the source of truth.
+  useEffect(() => {
+    let unsub;
+    try {
+      unsub = subscribeLedger(
+        (data) => {
+          setState(data);
+          setLoading(false);
+          setLoadError(false);
+        },
+        () => {
+          setLoadError(true);
+          setLoading(false);
+        },
+      );
+    } catch {
+      setLoadError(true);
+      setLoading(false);
+    }
+    return () => {
+      if (unsub) unsub();
+    };
+  }, [retryNonce]);
+
+  function handleRetry() {
+    setLoading(true);
+    setLoadError(false);
+    setRetryNonce((n) => n + 1);
   }
 
-  function handleAdd(name) {
-    setState(addMember(name));
+  // Manager auth.
+  useEffect(() => {
+    const unsub = subscribeAuth((u) => {
+      setUser(u || null);
+      if (u && u.email === MANAGER_EMAIL) {
+        ensureSeeded().catch(() => showToast(WRITE_ERROR));
+      }
+    });
+    return unsub;
+  }, [showToast]);
+
+  const isManager = Boolean(user && user.email === MANAGER_EMAIL);
+  const authMode = !user ? "out" : isManager ? "manager" : "other";
+
+  async function handleSignIn() {
+    try {
+      await signInManager();
+    } catch (err) {
+      if (
+        err?.code === "auth/popup-closed-by-user" ||
+        err?.code === "auth/cancelled-popup-request"
+      ) {
+        return;
+      }
+      showToast("حصلت مشكلة، حاول تاني");
+    }
+  }
+
+  async function handleSignOut() {
+    try {
+      await signOutManager();
+    } catch {
+      showToast("حصلت مشكلة، حاول تاني");
+    }
+  }
+
+  async function handlePay(id) {
+    try {
+      await markPaid(id);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleAdd(name) {
+    try {
+      await addMember(name);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  function handleShareRoot() {
+    shareOrCopy(rootLink(), "اتنسخ لينك الدفتر", showToast);
+  }
+
+  function handleShareMember(member) {
+    shareOrCopy(memberLink(member.id), `اتنسخ لينك ${member.name}`, showToast);
+  }
+
+  const headerProps = {
+    needsSetup: Boolean(state?.needsSetup),
+    loadError,
+    onRetry: handleRetry,
+    authMode,
+    onSignIn: handleSignIn,
+    onSignOut: handleSignOut,
+    onShareRoot: handleShareRoot,
+  };
+
+  let content;
+  if (!state) {
+    content = (
+      <div className="page">
+        {loadError ? (
+          <div className="loading-wrap">
+            <ErrorBanner onRetry={handleRetry} />
+          </div>
+        ) : (
+          <div className="loading-wrap" aria-busy={loading}>
+            <div className="spinner" aria-hidden="true" />
+            <p className="loading-text">بنجهز الدفتر...</p>
+          </div>
+        )}
+      </div>
+    );
+  } else {
+    content = (
+      <HashRouter>
+        <Routes>
+          <Route
+            path="/"
+            element={
+              <Home
+                state={state}
+                canEdit={isManager}
+                headerProps={headerProps}
+                onPay={handlePay}
+                onShareRoot={handleShareRoot}
+              />
+            }
+          />
+          <Route
+            path="/members"
+            element={
+              <Members
+                state={state}
+                canEdit={isManager}
+                headerProps={headerProps}
+                onAdd={handleAdd}
+                onShareMember={handleShareMember}
+              />
+            }
+          />
+          <Route
+            path="/schedule"
+            element={<Schedule state={state} headerProps={headerProps} />}
+          />
+          <Route
+            path="/view"
+            element={
+              <MemberView
+                state={state}
+                needsSetup={Boolean(state.needsSetup)}
+                loadError={loadError}
+                onRetry={handleRetry}
+              />
+            }
+          />
+          <Route
+            path="*"
+            element={
+              <Home
+                state={state}
+                canEdit={isManager}
+                headerProps={headerProps}
+                onPay={handlePay}
+                onShareRoot={handleShareRoot}
+              />
+            }
+          />
+        </Routes>
+      </HashRouter>
+    );
   }
 
   return (
-    <HashRouter>
-      <Routes>
-        <Route path="/" element={<Home state={state} onPay={handlePay} />} />
-        <Route path="/members" element={<Members state={state} onAdd={handleAdd} />} />
-        <Route path="/schedule" element={<Schedule state={state} />} />
-        <Route path="/view" element={<MemberView state={state} />} />
-        <Route path="*" element={<Home state={state} onPay={handlePay} />} />
-      </Routes>
-    </HashRouter>
+    <>
+      {content}
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+    </>
   );
 }

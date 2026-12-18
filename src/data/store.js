@@ -9,7 +9,7 @@ import {
   onSnapshot,
   getDoc,
   setDoc,
-  updateDoc,
+  runTransaction,
 } from "firebase/firestore";
 import {
   onAuthStateChanged,
@@ -55,14 +55,14 @@ function seedState() {
     members: [
       { id: "m1", name: "محمد علي" },
       { id: "m2", name: "منى حسن" },
-      { id: "m3", name: "كريم سمير", statusNote: "متأخر يومين", statusTone: "unpaid" },
+      { id: "m3", name: "كريم سمير" },
       { id: "m4", name: "هبة محمود" },
-      { id: "m5", name: "عمر خالد", statusNote: "آخر ميعاد النهارده", statusTone: "amber" },
+      { id: "m5", name: "عمر خالد" },
       { id: "m6", name: "داليا فؤاد" },
       { id: "m7", name: "مصطفى رضا" },
       { id: "m8", name: "نهى أشرف" },
       { id: "m9", name: "يوسف نبيل" },
-      { id: "m10", name: "سارة إبراهيم", statusNote: "باقي 3 أيام", statusTone: "muted" },
+      { id: "m10", name: "سارة إبراهيم" },
     ],
     payments: {
       4: { m1: true, m2: true, m4: true, m6: true, m7: true, m8: true, m9: true },
@@ -99,75 +99,57 @@ export async function ensureSeeded() {
   }
 }
 
-// Read the current stored state (used before a write so the write is based
-// on the latest document, not on possibly stale local state).
-async function readLedger() {
-  const snap = await getDoc(ledgerRef);
-  if (snap.exists()) return { exists: true, state: snap.data() };
-  return { exists: false, state: seedState() };
+// Write inside a transaction, so the read and the write below are atomic:
+// two quick writes cannot read the same old copy and overwrite each other.
+// The mutator changes the given state and returns the fields to save,
+// or null when there is nothing to save.
+async function mutateLedger(mutator) {
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ledgerRef);
+    const exists = snap.exists();
+    const state = exists ? snap.data() : seedState();
+    const updates = mutator(state);
+    if (!updates) return;
+    if (exists) {
+      tx.update(ledgerRef, { ...updates, lastUpdated: Date.now() });
+    } else {
+      tx.set(ledgerRef, { ...state, ...updates, lastUpdated: Date.now() });
+    }
+  });
 }
 
 export async function markPaid(memberId) {
-  const { exists, state } = await readLedger();
-  const month = state.currentMonth;
-  if (!state.payments) state.payments = {};
-  if (!state.payments[month]) state.payments[month] = {};
-  state.payments[month][memberId] = true;
+  await mutateLedger((state) => {
+    const month = state.currentMonth;
+    if (!state.payments) state.payments = {};
+    if (!state.payments[month]) state.payments[month] = {};
+    state.payments[month][memberId] = true;
 
-  // Once paid, the old unpaid note no longer applies.
-  const member = state.members.find((m) => m.id === memberId);
-  if (member) {
-    delete member.statusNote;
-    delete member.statusTone;
-  }
+    // Once paid, the old unpaid note no longer applies.
+    const member = state.members.find((m) => m.id === memberId);
+    if (member) {
+      delete member.statusNote;
+      delete member.statusTone;
+    }
 
-  const updated = {
-    members: state.members,
-    payments: state.payments,
-    lastUpdated: Date.now(),
-  };
-  if (exists) {
-    await updateDoc(ledgerRef, updated);
-  } else {
-    await setDoc(ledgerRef, { ...state, ...updated });
-  }
+    return { members: state.members, payments: state.payments };
+  });
 }
 
 export async function addMember(name) {
   const cleanName = name.trim();
   if (!cleanName) return;
 
-  const { exists, state } = await readLedger();
+  await mutateLedger((state) => {
+    // Next free id like "m11", "m12", ...
+    const used = new Set(state.members.map((m) => m.id));
+    let n = state.members.length + 1;
+    while (used.has("m" + n)) n += 1;
 
-  // Next free id like "m11", "m12", ...
-  const used = new Set(state.members.map((m) => m.id));
-  let n = state.members.length + 1;
-  while (used.has("m" + n)) n += 1;
+    state.members.push({ id: "m" + n, name: cleanName });
 
-  state.members.push({ id: "m" + n, name: cleanName });
-
-  const updated = {
-    members: state.members,
-    payments: state.payments,
-    lastUpdated: Date.now(),
-  };
-  if (exists) {
-    await updateDoc(ledgerRef, updated);
-  } else {
-    await setDoc(ledgerRef, { ...state, ...updated });
-  }
-}
-
-// Write a partial update based on a freshly read document and stamp
-// lastUpdated. Existing documents get a partial updateDoc; the seed
-// fallback (document still missing) is written in full with setDoc.
-async function persistLedger(exists, state, updates) {
-  const payload = { ...updates, lastUpdated: Date.now() };
-  if (exists) {
-    await updateDoc(ledgerRef, payload);
-  } else {
-    await setDoc(ledgerRef, { ...state, ...payload });
-  }
+    return { members: state.members, payments: state.payments };
+  });
 }
 
 function clearStatusNotes(members) {
@@ -186,35 +168,44 @@ export async function updateSettings({
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
   const month = Number(currentMonth);
-  const { exists, state } = await readLedger();
   if (!cleanName) throw new Error("اسم الدفتر ناقص");
   if (!Number.isFinite(amount) || amount < 1) throw new Error("المبلغ غير صالح");
   if (
     !Number.isInteger(month) ||
     month < 1 ||
-    month > state.members.length
+    month > 10 // will validate against actual state inside transaction
   ) {
     throw new Error("رقم الشهر غير صالح");
   }
   if (!ARABIC_MONTHS.includes(currentMonthLabel)) {
     throw new Error("اسم الشهر غير صالح");
   }
-  await persistLedger(exists, state, {
-    name: cleanName,
-    monthlyAmount: amount,
-    currentMonth: month,
-    currentMonthLabel,
+  await mutateLedger((state) => {
+    if (
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month > state.members.length
+    ) {
+      throw new Error("رقم الشهر غير صالح");
+    }
+    return {
+      name: cleanName,
+      monthlyAmount: amount,
+      currentMonth: month,
+      currentMonthLabel,
+    };
   });
 }
 
 export async function renameMember(id, name) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   if (!cleanName) throw new Error("اسم العضو ناقص");
-  const { exists, state } = await readLedger();
-  const member = state.members.find((m) => m.id === id);
-  if (!member) throw new Error("العضو مش موجود");
-  member.name = cleanName;
-  await persistLedger(exists, state, { members: state.members });
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === id);
+    if (!member) throw new Error("العضو مش موجود");
+    member.name = cleanName;
+    return { members: state.members };
+  });
 }
 
 // direction: "up" moves the member one turn earlier, "down" one turn
@@ -230,91 +221,96 @@ export async function moveMember(id, direction) {
   }
   if (!delta) throw new Error("اتجاه الحركة غير صالح");
 
-  const { exists, state } = await readLedger();
-  const index = state.members.findIndex((m) => m.id === id);
-  if (index === -1) throw new Error("العضو مش موجود");
-  const target = index + delta;
-  if (target < 0 || target >= state.members.length) return;
-  const [member] = state.members.splice(index, 1);
-  state.members.splice(target, 0, member);
-  await persistLedger(exists, state, { members: state.members });
+  await mutateLedger((state) => {
+    const index = state.members.findIndex((m) => m.id === id);
+    if (index === -1) throw new Error("العضو مش موجود");
+    const target = index + delta;
+    if (target < 0 || target >= state.members.length) return null;
+    const [member] = state.members.splice(index, 1);
+    state.members.splice(target, 0, member);
+    return { members: state.members };
+  });
 }
 
 export async function deleteMember(id) {
-  const { exists, state } = await readLedger();
-  const index = state.members.findIndex((m) => m.id === id);
-  if (index === -1) throw new Error("العضو مش موجود");
-  if (state.members.length <= 2) {
-    throw new Error("لازم يفضل على الأقل عضوين في الجمعية");
-  }
-  state.members = state.members.filter((m) => m.id !== id);
-  if (state.payments) {
-    Object.keys(state.payments).forEach((monthKey) => {
-      if (state.payments[monthKey]) delete state.payments[monthKey][id];
-    });
-  }
-  // Keep the same person as the current receiver when an earlier turn
-  // is removed, and never point past the new end of the order.
-  let currentMonth = state.currentMonth;
-  if (index < currentMonth - 1) currentMonth -= 1;
-  if (currentMonth > state.members.length) currentMonth = state.members.length;
-  if (currentMonth < 1) currentMonth = 1;
-  await persistLedger(exists, state, {
-    members: state.members,
-    payments: state.payments || {},
-    currentMonth,
+  await mutateLedger((state) => {
+    const index = state.members.findIndex((m) => m.id === id);
+    if (index === -1) throw new Error("العضو مش موجود");
+    if (state.members.length <= 2) {
+      throw new Error("لازم يفضل على الأقل عضوين في الجمعية");
+    }
+    state.members = state.members.filter((m) => m.id !== id);
+    if (state.payments) {
+      Object.keys(state.payments).forEach((monthKey) => {
+        if (state.payments[monthKey]) delete state.payments[monthKey][id];
+      });
+    }
+    // Keep the same person as the current receiver when an earlier turn
+    // is removed, and never point past the new end of the order.
+    let currentMonth = state.currentMonth;
+    if (index < currentMonth - 1) currentMonth -= 1;
+    if (currentMonth > state.members.length) currentMonth = state.members.length;
+    if (currentMonth < 1) currentMonth = 1;
+    return {
+      members: state.members,
+      payments: state.payments || {},
+      currentMonth,
+    };
   });
 }
 
 // Toggle the member's payment for the current month. Paying clears the
 // member's status note/tone (like markPaid); unpaying clears nothing else.
 export async function setPaid(id, paid) {
-  const { exists, state } = await readLedger();
-  const member = state.members.find((m) => m.id === id);
-  if (!member) throw new Error("العضو مش موجود");
-  const month = state.currentMonth;
-  if (!state.payments) state.payments = {};
-  if (!state.payments[month]) state.payments[month] = {};
-  if (paid) {
-    state.payments[month][id] = true;
-    delete member.statusNote;
-    delete member.statusTone;
-  } else {
-    delete state.payments[month][id];
-  }
-  await persistLedger(exists, state, {
-    members: state.members,
-    payments: state.payments,
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === id);
+    if (!member) throw new Error("العضو مش موجود");
+    const month = state.currentMonth;
+    if (!state.payments) state.payments = {};
+    if (!state.payments[month]) state.payments[month] = {};
+    if (paid) {
+      state.payments[month][id] = true;
+      delete member.statusNote;
+      delete member.statusTone;
+    } else {
+      delete state.payments[month][id];
+    }
+    return {
+      members: state.members,
+      payments: state.payments,
+    };
   });
 }
 
 export async function advanceMonth() {
-  const { exists, state } = await readLedger();
-  if (state.currentMonth >= state.members.length) {
-    throw new Error("دي آخر شهر في الجمعية");
-  }
-  const nextMonth = state.currentMonth + 1;
-  const nextLabel = getNextMonthLabel(state.currentMonthLabel);
-  clearStatusNotes(state.members);
-  await persistLedger(exists, state, {
-    currentMonth: nextMonth,
-    currentMonthLabel: nextLabel,
-    members: state.members,
+  await mutateLedger((state) => {
+    if (state.currentMonth >= state.members.length) {
+      throw new Error("دي آخر شهر في الجمعية");
+    }
+    const nextMonth = state.currentMonth + 1;
+    const nextLabel = getNextMonthLabel(state.currentMonthLabel);
+    clearStatusNotes(state.members);
+    return {
+      currentMonth: nextMonth,
+      currentMonthLabel: nextLabel,
+      members: state.members,
+    };
   });
-  return { currentMonth: nextMonth, currentMonthLabel: nextLabel };
+  return { currentMonth: state.currentMonth + 1, currentMonthLabel: getNextMonthLabel(state.currentMonthLabel) };
 }
 
 export async function resetLedger(startLabel) {
   if (!ARABIC_MONTHS.includes(startLabel)) {
     throw new Error("اسم شهر البداية غير صالح");
   }
-  const { exists, state } = await readLedger();
-  clearStatusNotes(state.members);
-  await persistLedger(exists, state, {
-    currentMonth: 1,
-    currentMonthLabel: startLabel,
-    members: state.members,
-    payments: {},
+  await mutateLedger((state) => {
+    clearStatusNotes(state.members);
+    return {
+      currentMonth: 1,
+      currentMonthLabel: startLabel,
+      members: state.members,
+      payments: {},
+    };
   });
   return { currentMonth: 1, currentMonthLabel: startLabel };
 }

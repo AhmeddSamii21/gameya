@@ -1,4 +1,6 @@
 import { NavLink } from "react-router-dom";
+import { useState } from "react";
+import { arabicCount } from "./arabic";
 
 // --- Small inline SVG icons (stroke 1.8, round caps) ---
 
@@ -97,9 +99,9 @@ export function Header({
     <header className="top-head">
       <div className="top-row">
         <div>
-          <h1 className="app-title">دفتر جمعية العيلة</h1>
+          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
           <p className="app-sub">
-            قسط {state.monthlyAmount.toLocaleString("en-US")} ج · {state.members.length} أعضاء · شهري
+            قسط {state.monthlyAmount.toLocaleString("en-US")} ج · {arabicCount(state.members.length, { one: "عضو", two: "عضوين", few: "أعضاء", many: "عضو" })} · شهري
           </p>
         </div>
         <button
@@ -186,8 +188,9 @@ export function LeaderRow({ label, value, tone }) {
 // --- One unpaid member row on Home ---
 
 export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
-  const note = member.statusNote || "لسه ما دفعش";
-  const tone = member.statusTone || "muted";
+  const [busy, setBusy] = useState(false);
+  const note = "لسه ما دفعش";
+  const tone = "muted";
   return (
     <div className="member-row">
       <div className="member-info">
@@ -196,8 +199,21 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (
-        <button type="button" className="pay-btn" onClick={() => onPay(member.id)}>
-          سجّل
+        <button
+          type="button"
+          className="pay-btn"
+          onClick={async () => {
+            if (busy) return;
+            setBusy(true);
+            try {
+              await onPay(member.id);
+            } finally {
+              setBusy(false);
+            }
+          }}
+          disabled={busy}
+        >
+          {busy ? "جاري" : "سجّل"}
         </button>
       )}
     </div>

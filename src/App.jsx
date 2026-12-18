@@ -28,6 +28,7 @@ import {
   ensureSeeded,
   MANAGER_EMAIL,
 } from "./data/store";
+import { arabicCount } from "./arabic";
 import {
   Header,
   StampCircle,
@@ -138,7 +139,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
         <div className="home-col">
           <div className="section-head">
             <h2 className="section-title">لسه ما دفعش</h2>
-            <span className="small-muted">{unpaidMembers.length} أعضاء</span>
+            <span className="small-muted">{arabicCount(unpaidMembers.length, { one: "عضو", two: "عضوين", few: "أعضاء", many: "عضو" })}</span>
           </div>
 
           <section className="card card-list">
@@ -295,13 +296,26 @@ function Schedule({ state, headerProps }) {
 
 function MemberView({ state, needsSetup, loadError, onRetry }) {
   const [params] = useSearchParams();
-  const wanted = params.get("m") || "m9";
-  const member =
-    state.members.find((m) => m.id === wanted) ||
-    state.members.find((m) => m.id === "m9") ||
-    state.members[0];
+  const wanted = params.get("m");
+  const member = wanted ? state.members.find((m) => m.id === wanted) : null;
 
-  if (!member) return <div className="page"><p>لا يوجد أعضاء</p></div>;
+  if (!member) {
+    return (
+      <div className="page page-view">
+        <header className="view-head">
+          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
+          <span className="view-badge">
+            <EyeIcon />
+            عرض فقط
+          </span>
+        </header>
+        <section className="card slip-card">
+          <h2 className="slip-turn">اللينك ده مش شغال</h2>
+          <p>اطلب لينكك من المدير</p>
+        </section>
+      </div>
+    );
+  }
 
   const month = state.currentMonth;
   const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
@@ -309,7 +323,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
   const paidThisMonth = isPaid(state, member.id, month);
   const turnText =
     myTurn > month
-      ? `فاضل ${myTurn - month} شهور`
+      ? `فاضل ${arabicCount(myTurn - month, { one: "شهر", two: "شهرين", few: "شهور", many: "شهر" })}`
       : myTurn === month
         ? "دورك الشهر ده"
         : "استلمت خلاص";
@@ -323,7 +337,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
   return (
     <div className="page page-view">
       <header className="view-head">
-        <h1 className="app-title">دفتر جمعية العيلة</h1>
+        <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
         <span className="view-badge">
           <EyeIcon />
           عرض فقط
@@ -977,6 +991,13 @@ export default function App() {
       if (toastTimer.current) clearTimeout(toastTimer.current);
     };
   }, []);
+
+  // Set document.title to match the ledger name
+  useEffect(() => {
+    if (state) {
+      document.title = state.name || "دفتر جمعية العيلة";
+    }
+  }, [state]);
 
   // Ledger subscription: the document in Firestore is the source of truth.
   useEffect(() => {

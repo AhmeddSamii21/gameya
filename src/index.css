@@ -41,7 +41,7 @@ body {
 
 button, input { font: inherit; color: inherit; }
 
-h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
+h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
 
 /* Page column: mobile-first, max 430px on desktop */
 .page {
@@ -632,6 +632,179 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
   .toast { animation: none; }
 }
 
+/* ---------- Manager settings ---------- */
+.gear-link { text-decoration: none; flex-shrink: 0; }
+
+.settings-title { margin: 0; font-size: 26px; }
+
+.settings-grid { display: flex; flex-direction: column; gap: 16px; }
+
+.settings-card { min-width: 0; }
+
+.settings-section-title { margin: 0 0 14px; font-size: 20px; }
+
+.settings-gate { display: flex; flex-direction: column; gap: 14px; text-align: center; }
+.settings-gate-text { margin: 0; font-size: 17px; font-weight: 600; }
+.settings-gate-btn { width: 100%; min-height: 48px; border-radius: 999px; }
+.settings-home-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  color: var(--primary);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.settings-field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 12px; }
+.settings-field label { font-weight: 500; font-size: 15px; }
+
+.settings-input {
+  min-height: 48px;
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 10px 18px;
+  background: var(--bg);
+  outline: none;
+}
+
+select.settings-input { cursor: pointer; }
+.settings-input:focus { border-color: var(--primary); }
+
+.field-error { margin: 0; color: var(--unpaid); font-size: 13px; line-height: 1.5; }
+
+.settings-save-btn { width: 100%; min-height: 48px; border-radius: 999px; }
+.primary-btn:disabled, .ghost-btn:disabled { opacity: .6; cursor: wait; }
+
+.member-setting-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 0;
+}
+.member-setting-row + .member-setting-row { border-top: 1px solid var(--line); }
+
+.turn-num { min-width: 28px; text-align: center; color: var(--muted); font-weight: 600; }
+
+.member-name-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: var(--bg);
+  outline: none;
+}
+.member-name-input:focus { border-color: var(--primary); }
+
+.arrow-btn, .delete-icon-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
+  border: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.arrow-btn { background: var(--primary-tint); color: var(--primary); }
+.delete-icon-btn { background: var(--unpaid-tint); color: var(--unpaid); }
+.arrow-btn:disabled, .delete-icon-btn:disabled { opacity: .35; cursor: not-allowed; }
+
+.settings-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+
+.paid-setting-row { display: flex; align-items: center; gap: 12px; padding: 10px 0; }
+.paid-setting-row + .paid-setting-row { border-top: 1px solid var(--line); }
+.paid-setting-name { flex: 1; min-width: 0; font-weight: 600; }
+
+.pay-toggle-btn {
+  min-width: 76px;
+  min-height: 44px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 999px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.pay-toggle-btn.toggle-paid { background: var(--paid-tint); color: var(--paid); }
+.pay-toggle-btn.toggle-unpaid { background: var(--unpaid-tint); color: var(--unpaid); }
+.pay-toggle-btn:disabled { opacity: .6; cursor: wait; }
+
+.settings-action-btn { width: 100%; min-height: 50px; border-radius: 999px; }
+
+.last-month-note {
+  margin: 0;
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  border-radius: 16px;
+  padding: 12px 16px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.danger-zone-title { color: var(--unpaid); }
+
+.danger-outline-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 20px;
+  border: 1.5px solid var(--unpaid);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--unpaid);
+  font-weight: 600;
+  cursor: pointer;
+}
+.danger-outline-btn:active { background: var(--unpaid-tint); }
+
+/* Settings modals */
+.modal-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(31, 41, 51, .45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  z-index: 50;
+}
+
+.modal-card {
+  background: var(--card);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  padding: 24px;
+  width: min(420px, 100%);
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-title { margin: 0; font-size: 20px; }
+.modal-text { margin: 0; color: var(--muted); font-size: 15px; }
+.modal-list { margin: 0; padding-inline-start: 20px; color: var(--muted); font-size: 15px; }
+
+.modal-actions { display: flex; gap: 10px; }
+.modal-actions .primary-btn,
+.modal-actions .ghost-btn,
+.modal-actions .danger-btn { flex: 1; min-height: 48px; border-radius: 999px; }
+
+.danger-btn {
+  padding: 0 22px;
+  border: none;
+  background: var(--unpaid);
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+.danger-btn:active { background: #9c3f28; }
+.danger-btn:disabled { opacity: .6; cursor: wait; }
+
 /* ---------- Desktop fluid layout (option B) ----------
    Below 900px the home grid wrappers are transparent (display: contents),
    so the mobile single column stays exactly as before. Nothing above
@@ -717,4 +890,28 @@ h1, h2, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; }
   .page-view .slip-card { grid-column: 1; min-width: 0; }
   .page-view .roles-card { grid-column: 2; min-width: 0; }
   .page-view .updated-text { grid-column: 1 / -1; width: 100%; }
+}
+
+@media (min-width: 900px) {
+  .settings-title { font-size: 32px; }
+
+  /* Settings: بيانات الجمعية + دفع الشهر ده in one column, الأعضاء in
+     the other; الشهر اللي بعده and إعادة التهيئة full width below. */
+  .settings-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 24px;
+    align-items: start;
+    grid-template-areas:
+      "data members"
+      "pay members"
+      "advance advance"
+      "reset reset";
+  }
+
+  .settings-area-data { grid-area: data; }
+  .settings-area-members { grid-area: members; }
+  .settings-area-pay { grid-area: pay; }
+  .settings-area-advance { grid-area: advance; }
+  .settings-area-reset { grid-area: reset; }
 }

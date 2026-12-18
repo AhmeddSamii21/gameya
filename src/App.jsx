@@ -1,9 +1,25 @@
 import { useState, useEffect, useRef, useCallback } from "react";
-import { HashRouter, Routes, Route, useSearchParams } from "react-router-dom";
+import {
+  HashRouter,
+  Routes,
+  Route,
+  Link,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
 import {
   subscribeLedger,
   markPaid,
   addMember,
+  updateSettings,
+  renameMember,
+  moveMember,
+  deleteMember,
+  setPaid,
+  advanceMonth,
+  resetLedger,
+  ARABIC_MONTHS,
+  getNextMonthLabel,
   isPaid,
   formatMoney,
   subscribeAuth,
@@ -20,6 +36,9 @@ import {
   BottomButton,
   ShareIcon,
   EyeIcon,
+  TrashIcon,
+  ArrowUpIcon,
+  ArrowDownIcon,
   ErrorBanner,
   DemoBanner,
 } from "./components";
@@ -362,6 +381,579 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
   );
 }
 
+// ---------- Settings: "/settings" (manager only) ----------
+
+// Centered confirmation dialog. Focus starts on the cancel button and
+// Escape (or clicking the overlay) closes it.
+function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVariant = "primary", busy = false }) {
+  const cancelRef = useRef(null);
+
+  useEffect(() => {
+    if (cancelRef.current) cancelRef.current.focus();
+  }, []);
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === "Escape" && !busy) onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose, busy]);
+
+  return (
+    <div
+      className="modal-overlay"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !busy) onClose();
+      }}
+    >
+      <div className="modal-card" role="dialog" aria-modal="true" aria-label={title}>
+        <h3 className="modal-title">{title}</h3>
+        {children}
+        <div className="modal-actions">
+          <button
+            type="button"
+            ref={cancelRef}
+            className="ghost-btn"
+            disabled={busy}
+            onClick={onClose}
+          >
+            إلغاء
+          </button>
+          <button
+            type="button"
+            className={confirmVariant === "danger" ? "danger-btn" : "primary-btn"}
+            disabled={busy}
+            onClick={onConfirm}
+          >
+            {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Section 2: ledger basics, saved together with one button.
+function SettingsDataForm({ state, onSave }) {
+  const ledgerName = state.name || "دفتر جمعية العيلة";
+  const [name, setName] = useState(ledgerName);
+  const [amount, setAmount] = useState(String(state.monthlyAmount ?? ""));
+  const [monthNum, setMonthNum] = useState(String(state.currentMonth ?? ""));
+  const [monthLabel, setMonthLabel] = useState(
+    state.currentMonthLabel || ARABIC_MONTHS[0],
+  );
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  // Keep the form in sync with the ledger unless the manager is typing.
+  const ledgerSnapshot = [
+    state.name || "",
+    state.monthlyAmount ?? "",
+    state.currentMonth ?? "",
+    state.currentMonthLabel || "",
+  ].join("|");
+  const [prevSnapshot, setPrevSnapshot] = useState(ledgerSnapshot);
+  if (ledgerSnapshot !== prevSnapshot) {
+    setPrevSnapshot(ledgerSnapshot);
+    if (!dirty) {
+      setName(state.name || "دفتر جمعية العيلة");
+      setAmount(String(state.monthlyAmount ?? ""));
+      setMonthNum(String(state.currentMonth ?? ""));
+      setMonthLabel(state.currentMonthLabel || ARABIC_MONTHS[0]);
+    }
+  }
+
+  function markDirty() {
+    setDirty(true);
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    const nextErrors = {};
+    const cleanName = name.trim();
+    if (!cleanName) nextErrors.name = "اكتب اسم الدفتر";
+    const amountValue = Number(amount);
+    if (amount.trim() === "" || !Number.isFinite(amountValue) || amountValue < 1) {
+      nextErrors.amount = "المبلغ لازم يكون 1 جنيه على الأقل";
+    }
+    const monthValue = Number(monthNum);
+    if (
+      monthNum.trim() === "" ||
+      !Number.isInteger(monthValue) ||
+      monthValue < 1 ||
+      monthValue > state.members.length
+    ) {
+      nextErrors.monthNum = `رقم الشهر لازم يكون بين 1 و ${state.members.length}`;
+    }
+    if (!ARABIC_MONTHS.includes(monthLabel)) {
+      nextErrors.monthLabel = "اختار اسم الشهر من القايمة";
+    }
+    setErrors(nextErrors);
+    if (Object.keys(nextErrors).length > 0) return;
+
+    setSaving(true);
+    const ok = await onSave({
+      name: cleanName,
+      monthlyAmount: amountValue,
+      currentMonth: monthValue,
+      currentMonthLabel: monthLabel,
+    });
+    setSaving(false);
+    if (ok) setDirty(false);
+  }
+
+  return (
+    <form onSubmit={submit} noValidate>
+      <div className="settings-field">
+        <label htmlFor="settings-name">اسم الدفتر</label>
+        <input
+          id="settings-name"
+          className="settings-input"
+          type="text"
+          value={name}
+          aria-invalid={Boolean(errors.name)}
+          aria-describedby={errors.name ? "settings-name-error" : undefined}
+          onChange={(e) => {
+            markDirty();
+            setName(e.target.value);
+          }}
+        />
+        {errors.name && (
+          <p className="field-error" id="settings-name-error">{errors.name}</p>
+        )}
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-amount">المبلغ الشهري (ج)</label>
+        <input
+          id="settings-amount"
+          className="settings-input"
+          type="number"
+          min="1"
+          inputMode="numeric"
+          value={amount}
+          aria-invalid={Boolean(errors.amount)}
+          aria-describedby={errors.amount ? "settings-amount-error" : undefined}
+          onChange={(e) => {
+            markDirty();
+            setAmount(e.target.value);
+          }}
+        />
+        {errors.amount && (
+          <p className="field-error" id="settings-amount-error">{errors.amount}</p>
+        )}
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-month-num">رقم الشهر الحالي</label>
+        <input
+          id="settings-month-num"
+          className="settings-input"
+          type="number"
+          min="1"
+          max={state.members.length}
+          inputMode="numeric"
+          value={monthNum}
+          aria-invalid={Boolean(errors.monthNum)}
+          aria-describedby={errors.monthNum ? "settings-month-num-error" : undefined}
+          onChange={(e) => {
+            markDirty();
+            setMonthNum(e.target.value);
+          }}
+        />
+        {errors.monthNum && (
+          <p className="field-error" id="settings-month-num-error">{errors.monthNum}</p>
+        )}
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-month-label">اسم الشهر الحالي</label>
+        <select
+          id="settings-month-label"
+          className="settings-input"
+          value={monthLabel}
+          aria-invalid={Boolean(errors.monthLabel)}
+          aria-describedby={errors.monthLabel ? "settings-month-label-error" : undefined}
+          onChange={(e) => {
+            markDirty();
+            setMonthLabel(e.target.value);
+          }}
+        >
+          {ARABIC_MONTHS.map((monthName) => (
+            <option key={monthName} value={monthName}>
+              {monthName}
+            </option>
+          ))}
+        </select>
+        {errors.monthLabel && (
+          <p className="field-error" id="settings-month-label-error">{errors.monthLabel}</p>
+        )}
+      </div>
+
+      <button type="submit" className="primary-btn settings-save-btn" disabled={saving}>
+        حفظ البيانات
+      </button>
+    </form>
+  );
+}
+
+// Section 3: one editable row per member. Renaming saves on blur/Enter.
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest }) {
+  const [value, setValue] = useState(member.name);
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+
+  const [prevName, setPrevName] = useState(member.name);
+  if (member.name !== prevName) {
+    setPrevName(member.name);
+    if (!dirty) setValue(member.name);
+  }
+
+  async function saveName() {
+    const clean = value.trim();
+    if (!clean || clean === member.name) {
+      setDirty(false);
+      setValue(member.name);
+      return;
+    }
+    setBusy(true);
+    const ok = await onRename(member.id, clean);
+    setBusy(false);
+    setDirty(false);
+    if (!ok) setValue(member.name);
+  }
+
+  async function move(direction) {
+    setBusy(true);
+    await onMove(member.id, direction);
+    setBusy(false);
+  }
+
+  return (
+    <div className="member-setting-row">
+      <span className="turn-num">{index + 1}</span>
+      <input
+        className="member-name-input"
+        type="text"
+        value={value}
+        disabled={busy}
+        aria-label={`تعديل اسم ${member.name}`}
+        onChange={(e) => {
+          setDirty(true);
+          setValue(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={saveName}
+      />
+      <button
+        type="button"
+        className="arrow-btn"
+        aria-label={`قدّم ${member.name}`}
+        disabled={index === 0 || busy}
+        onClick={() => move("up")}
+      >
+        <ArrowUpIcon />
+      </button>
+      <button
+        type="button"
+        className="arrow-btn"
+        aria-label={`أخّر ${member.name}`}
+        disabled={index === count - 1 || busy}
+        onClick={() => move("down")}
+      >
+        <ArrowDownIcon />
+      </button>
+      <button
+        type="button"
+        className="delete-icon-btn"
+        aria-label={`حذف ${member.name}`}
+        disabled={count <= 2}
+        onClick={() => onDeleteRequest(member)}
+      >
+        <TrashIcon />
+      </button>
+    </div>
+  );
+}
+
+function Settings({
+  state,
+  isManager,
+  authReady,
+  headerProps,
+  onSignIn,
+  showToast,
+  onUpdateSettings,
+  onRenameMember,
+  onMoveMember,
+  onDeleteMember,
+  onSetPaid,
+  onAdvanceMonth,
+  onResetLedger,
+}) {
+  const navigate = useNavigate();
+  const [memberToDelete, setMemberToDelete] = useState(null);
+  const [showAdvance, setShowAdvance] = useState(false);
+  const [showReset, setShowReset] = useState(false);
+  const [resetLabel, setResetLabel] = useState(state.currentMonthLabel || ARABIC_MONTHS[0]);
+  const [modalBusy, setModalBusy] = useState(false);
+  const [payBusy, setPayBusy] = useState(() => new Set());
+
+  const month = state.currentMonth;
+  const isLastMonth = month >= state.members.length;
+  const currentReceiver = state.members[month - 1];
+  const nextLabel = getNextMonthLabel(state.currentMonthLabel);
+  const nextReceiver = state.members[month];
+
+  if (!authReady) {
+    return (
+      <div className="page page-settings">
+        <Header state={state} {...headerProps} />
+        <div className="loading-wrap" aria-busy="true">
+          <div className="spinner" aria-hidden="true" />
+          <p className="loading-text">بنجهز الدفتر...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!isManager) {
+    return (
+      <div className="page page-settings">
+        <Header state={state} {...headerProps} />
+        <h2 className="settings-title">إعدادات المدير</h2>
+        <section className="card settings-gate">
+          <p className="settings-gate-text">الصفحة دي للمدير بس</p>
+          <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
+            دخول المدير
+          </button>
+          <Link className="settings-home-link" to="/">
+            رجوع للصفحة الرئيسية
+          </Link>
+        </section>
+      </div>
+    );
+  }
+
+  async function togglePaid(member) {
+    if (payBusy.has(member.id)) return;
+    setPayBusy((prev) => new Set(prev).add(member.id));
+    await onSetPaid(member.id, !isPaid(state, member.id, month));
+    setPayBusy((prev) => {
+      const next = new Set(prev);
+      next.delete(member.id);
+      return next;
+    });
+  }
+
+  async function confirmDelete() {
+    if (!memberToDelete || modalBusy) return;
+    const target = memberToDelete;
+    setModalBusy(true);
+    const ok = await onDeleteMember(target.id);
+    setModalBusy(false);
+    setMemberToDelete(null);
+    if (ok) showToast(`اتحذف ${target.name}`);
+  }
+
+  async function confirmAdvance() {
+    if (modalBusy) return;
+    setModalBusy(true);
+    const result = await onAdvanceMonth();
+    setModalBusy(false);
+    if (result) {
+      setShowAdvance(false);
+      showToast(`بدأنا شهر ${result.currentMonthLabel}`);
+      navigate("/");
+    }
+  }
+
+  function openReset() {
+    setResetLabel(state.currentMonthLabel || ARABIC_MONTHS[0]);
+    setShowReset(true);
+  }
+
+  async function confirmReset() {
+    if (modalBusy) return;
+    setModalBusy(true);
+    const ok = await onResetLedger(resetLabel);
+    setModalBusy(false);
+    if (ok) {
+      setShowReset(false);
+      showToast("اتصفّر الدفتر، بدأنا من شهر 1");
+      navigate("/");
+    }
+  }
+
+  return (
+    <div className="page page-settings">
+      <Header state={state} {...headerProps} />
+      <h2 className="settings-title">إعدادات المدير</h2>
+
+      <div className="settings-grid">
+        <section className="card settings-card settings-area-data">
+          <h3 className="settings-section-title">بيانات الجمعية</h3>
+          <SettingsDataForm state={state} onSave={onUpdateSettings} />
+        </section>
+
+        <section className="card settings-card settings-area-members">
+          <h3 className="settings-section-title">الأعضاء وترتيب الأدوار</h3>
+          <div>
+            {state.members.map((member, index) => (
+              <MemberSettingsRow
+                key={member.id}
+                member={member}
+                index={index}
+                count={state.members.length}
+                onRename={onRenameMember}
+                onMove={onMoveMember}
+                onDeleteRequest={setMemberToDelete}
+              />
+            ))}
+          </div>
+          {state.members.length <= 2 && (
+            <p className="settings-note">لازم يفضل على الأقل عضوين في الجمعية</p>
+          )}
+        </section>
+
+        <section className="card settings-card settings-area-pay">
+          <h3 className="settings-section-title">دفع الشهر ده</h3>
+          <p className="small-muted" style={{ margin: "0 0 8px" }}>
+            شهر {month} · {state.currentMonthLabel}
+          </p>
+          <div>
+            {state.members.map((member) => {
+              const paid = isPaid(state, member.id, month);
+              return (
+                <div key={member.id} className="paid-setting-row">
+                  <span className="paid-setting-name">{member.name}</span>
+                  <button
+                    type="button"
+                    className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
+                    aria-pressed={paid}
+                    aria-label={`تبديل حالة دفع ${member.name}`}
+                    disabled={payBusy.has(member.id)}
+                    onClick={() => togglePaid(member)}
+                  >
+                    {paid ? "دفع" : "لسه"}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <section className="card settings-card settings-area-advance">
+          <h3 className="settings-section-title">الشهر اللي بعده</h3>
+          {isLastMonth ? (
+            <p className="last-month-note">دي آخر شهر في الجمعية</p>
+          ) : (
+            <button
+              type="button"
+              className="primary-btn settings-action-btn"
+              onClick={() => setShowAdvance(true)}
+            >
+              إنهاء الشهر والانتقال للشهر اللي بعده
+            </button>
+          )}
+        </section>
+
+        <section className="card settings-card settings-area-reset">
+          <h3 className="settings-section-title danger-zone-title">إعادة التهيئة</h3>
+          <button
+            type="button"
+            className="danger-outline-btn"
+            onClick={openReset}
+          >
+            تصفير الدفتر وبدء جمعية جديدة
+          </button>
+        </section>
+      </div>
+
+      {memberToDelete && (
+        <Modal
+          title={`حذف ${memberToDelete.name} من الجمعية؟`}
+          onClose={() => setMemberToDelete(null)}
+          onConfirm={confirmDelete}
+          confirmLabel="حذف"
+          confirmVariant="danger"
+          busy={modalBusy}
+        >
+          <p className="modal-text">هيتشال من الجمعية، وهيتمسح من كل مدفوعات الشهور.</p>
+        </Modal>
+      )}
+
+      {showAdvance && (
+        <Modal
+          title="إنهاء الشهر الحالي؟"
+          onClose={() => setShowAdvance(false)}
+          onConfirm={confirmAdvance}
+          confirmLabel="بدء الشهر اللي بعده"
+          busy={modalBusy}
+        >
+          <div>
+            <LeaderRow
+              label="الشهر الحالي"
+              value={`شهر ${month} · ${state.currentMonthLabel}`}
+            />
+            <LeaderRow label="المستلم" value={currentReceiver ? currentReceiver.name : "—"} />
+            <LeaderRow
+              label="الشهر اللي بعده"
+              value={`شهر ${month + 1} · ${nextLabel}`}
+            />
+            <LeaderRow
+              label="المستلم اللي بعده"
+              value={nextReceiver ? nextReceiver.name : "—"}
+            />
+          </div>
+        </Modal>
+      )}
+
+      {showReset && (
+        <Modal
+          title="تصفير الدفتر؟"
+          onClose={() => setShowReset(false)}
+          onConfirm={confirmReset}
+          confirmLabel="تصفير وبدء من جديد"
+          confirmVariant="danger"
+          busy={modalBusy}
+        >
+          <p className="modal-text">لما تأكد، اللي هيحصل بالظبط:</p>
+          <ul className="modal-list">
+            <li>هتتمسح كل المدفوعات المسجلة</li>
+            <li>هنرجع لشهر 1 من جديد</li>
+            <li>هتتمسح ملاحظات حالة الأعضاء</li>
+            <li>الأعضاء وترتيب الأدوار والمبلغ واسم الدفتر هيفضلوا زي ما هما</li>
+          </ul>
+          <div className="settings-field" style={{ marginBottom: 0 }}>
+            <label htmlFor="reset-start-label">شهر بداية الجمعية الجديدة</label>
+            <select
+              id="reset-start-label"
+              className="settings-input"
+              value={resetLabel}
+              disabled={modalBusy}
+              onChange={(e) => setResetLabel(e.target.value)}
+            >
+              {ARABIC_MONTHS.map((monthName) => (
+                <option key={monthName} value={monthName}>
+                  {monthName}
+                </option>
+              ))}
+            </select>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
 // ---------- App root ----------
 
 export default function App() {
@@ -370,6 +962,7 @@ export default function App() {
   const [loadError, setLoadError] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
   const [user, setUser] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
 
@@ -419,6 +1012,7 @@ export default function App() {
   useEffect(() => {
     const unsub = subscribeAuth((u) => {
       setUser(u || null);
+      setAuthReady(true);
       if (u && u.email === MANAGER_EMAIL) {
         ensureSeeded().catch(() => showToast(WRITE_ERROR));
       }
@@ -464,6 +1058,77 @@ export default function App() {
   async function handleAdd(name) {
     try {
       await addMember(name);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleUpdateSettings(data) {
+    try {
+      await updateSettings(data);
+      showToast("اتحفظت البيانات");
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleRenameMember(id, name) {
+    try {
+      await renameMember(id, name);
+      showToast("اتحفظ الاسم");
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleMoveMember(id, direction) {
+    try {
+      await moveMember(id, direction);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleDeleteMember(id) {
+    try {
+      await deleteMember(id);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleSetPaid(id, paid) {
+    try {
+      await setPaid(id, paid);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
+  async function handleAdvanceMonth() {
+    try {
+      return await advanceMonth();
+    } catch {
+      showToast(WRITE_ERROR);
+      return null;
+    }
+  }
+
+  async function handleResetLedger(startLabel) {
+    try {
+      await resetLedger(startLabel);
       return true;
     } catch {
       showToast(WRITE_ERROR);
@@ -536,6 +1201,26 @@ export default function App() {
           <Route
             path="/schedule"
             element={<Schedule state={state} headerProps={headerProps} />}
+          />
+          <Route
+            path="/settings"
+            element={
+              <Settings
+                state={state}
+                isManager={isManager}
+                authReady={authReady}
+                headerProps={headerProps}
+                onSignIn={handleSignIn}
+                showToast={showToast}
+                onUpdateSettings={handleUpdateSettings}
+                onRenameMember={handleRenameMember}
+                onMoveMember={handleMoveMember}
+                onDeleteMember={handleDeleteMember}
+                onSetPaid={handleSetPaid}
+                onAdvanceMonth={handleAdvanceMonth}
+                onResetLedger={handleResetLedger}
+              />
+            }
           />
           <Route
             path="/view"

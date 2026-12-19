@@ -31,7 +31,14 @@ import {
   ensureSeeded,
   MANAGER_EMAIL,
 } from "./data/store";
-import { arabicCount } from "./arabic";
+import {
+  STRINGS,
+  LANG_STORAGE_KEY,
+  readLang,
+  fill,
+  countWords,
+  monthLabelForLang,
+} from "./i18n";
 import { dueInfo } from "./due";
 import { buildReminderText } from "./remind";
 import { useTheme } from "./theme";
@@ -51,8 +58,6 @@ import {
   useCountUp,
 } from "./components";
 
-const WRITE_ERROR = "حصلت مشكلة، المحاولة ما اتحفظتش";
-
 function rootLink() {
   return window.location.origin + window.location.pathname;
 }
@@ -63,7 +68,7 @@ function memberLink(memberId) {
 
 // Share with the native sheet when available, otherwise copy the link
 // and confirm with a toast.
-async function shareOrCopy(url, toastText, showToast) {
+async function shareOrCopy(url, toastText, showToast, writeErrorText) {
   if (navigator.share) {
     try {
       await navigator.share({ url });
@@ -91,31 +96,61 @@ async function shareOrCopy(url, toastText, showToast) {
     document.body.removeChild(ta);
     showToast(toastText);
   } catch {
-    showToast(WRITE_ERROR);
+    showToast(writeErrorText);
   }
 }
 
 const THEME_OPTIONS = [
-  { value: "light", label: "فاتح" },
-  { value: "dark", label: "ليلي" },
-  { value: "system", label: "حسب الجهاز" },
+  { value: "light", labelKey: "themeLight" },
+  { value: "dark", labelKey: "themeDark" },
+  { value: "system", labelKey: "themeSystem" },
 ];
 
-function ThemeSettingsSection({ themePreference, onThemePreferenceChange }) {
+function ThemeSettingsSection({ themePreference, onThemePreferenceChange, t }) {
   return (
     <section className="card settings-card">
-      <h3 className="settings-section-title">المظهر</h3>
-      <div className="theme-options" role="group" aria-label="المظهر">
+      <h3 className="settings-section-title">{t.appearanceTitle}</h3>
+      <div className="theme-options" role="group" aria-label={t.appearanceTitle}>
         {THEME_OPTIONS.map((option) => {
           const active = themePreference === option.value;
+          const label = t[option.labelKey];
           return (
             <button
               key={option.value}
               type="button"
               className={"theme-pill" + (active ? " active" : "")}
               aria-pressed={active}
-              aria-label={`المظهر ${option.label}`}
+              aria-label={fill(t.appearanceOptionAria, { option: label })}
               onClick={() => onThemePreferenceChange(option.value)}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+function LanguageSettingsSection({ lang, onLangChange, t }) {
+  const options = [
+    { value: "ar", label: t.languageArabic },
+    { value: "en", label: t.languageEnglish },
+  ];
+  return (
+    <section className="card settings-card">
+      <h3 className="settings-section-title">{t.languageTitle}</h3>
+      <div className="theme-options" role="group" aria-label={t.languageTitle}>
+        {options.map((option) => {
+          const active = lang === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={"theme-pill" + (active ? " active" : "")}
+              aria-pressed={active}
+              aria-label={option.label}
+              onClick={() => onLangChange(option.value)}
             >
               {option.label}
             </button>
@@ -126,25 +161,68 @@ function ThemeSettingsSection({ themePreference, onThemePreferenceChange }) {
   );
 }
 
-function OfflineBanner({ online, fromCache }) {
+function OfflineBanner({ online, fromCache, t }) {
   if (online && !fromCache) return null;
   return (
     <div className="offline-banner" role="status">
-      {!online ? "أنت أوفلاين — دي آخر نسخة من الدفتر" : "بنحدّث الدفتر.."}
+      {!online ? t.offlineBannerOffline : t.offlineBannerUpdating}
     </div>
+  );
+}
+
+function isStandaloneDisplay() {
+  try {
+    if (window.matchMedia("(display-mode: standalone)").matches) return true;
+  } catch {
+    // fall through to the iOS flag below
+  }
+  return window.navigator.standalone === true;
+}
+
+function isIosSafari() {
+  const ua = window.navigator.userAgent || "";
+  const iosDevice =
+    /iPad|iPhone|iPod/.test(ua) ||
+    (window.navigator.platform === "MacIntel" &&
+      window.navigator.maxTouchPoints > 1);
+  const safari =
+    /Safari/.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
+  return iosDevice && safari;
+}
+
+function InstallCard({ visible, ios, onInstall, onDismiss, t }) {
+  if (!visible) return null;
+  return (
+    <section className="card install-card">
+      <p className="install-text">{ios ? t.installIosHint : t.installTitle}</p>
+      {!ios && (
+        <button type="button" className="primary-btn install-btn" onClick={onInstall}>
+          {t.installButton}
+        </button>
+      )}
+      <button
+        type="button"
+        className="install-close-btn"
+        aria-label={t.closeAria}
+        onClick={onDismiss}
+      >
+        ×
+      </button>
+    </section>
   );
 }
 
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCache }) {
+function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCache, lang, t, installCard }) {
   const location = useLocation();
   const month = state.currentMonth;
   const paidMembers = state.members.filter((m) => isPaid(state, m.id, month));
   const unpaidMembers = state.members.filter((m) => !isPaid(state, m.id, month));
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
-  const info = dueInfo(state);
+  const info = dueInfo(state, lang);
+  const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
 
   // Count-up animations
   const paidCount = useCountUp(paidMembers.length);
@@ -155,49 +233,51 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
   return (
     <div className="page page-home page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
-      <OfflineBanner online={online} fromCache={fromCache} />
+      <OfflineBanner online={online} fromCache={fromCache} t={t} />
+
+      {installCard && (
+        <InstallCard
+          visible={installCard.visible}
+          ios={installCard.ios}
+          onInstall={installCard.onInstall}
+          onDismiss={installCard.onDismiss}
+          t={t}
+        />
+      )}
 
       <div className="home-grid">
         <section className="card">
           <div className="receiver-top">
             <div>
               <p className="small-muted">
-                صفحة الشهر {month} · {state.currentMonthLabel}
+                {fill(t.monthPage, {
+                  month,
+                  label: monthLabelForLang(state.currentMonthLabel, lang),
+                })}
               </p>
-              <p className="receiver-label">المستلم</p>
+              <p className="receiver-label">{t.receiver}</p>
               <h2 className="receiver-name">{receiver ? receiver.name : "—"}</h2>
             </div>
             <StampCircle
               big={`${paidCount}/${state.members.length}`}
-              small="دفعوا"
+              small={t.paidStampSmall}
               tone="paid"
             />
           </div>
 
           <div className="hairline" />
 
-          <LeaderRow
-            label="المبلغ المستحق"
-            value={`${formatMoney(totalAmount)} ج`}
-          />
-          <LeaderRow
-            label="اتجمع"
-            tone="paid"
-            value={`${formatMoney(collectedAmount)} ج`}
-          />
-          <LeaderRow
-            label="باقي"
-            tone="unpaid"
-            value={`${formatMoney(remainingAmount)} ج`}
-          />
-          
+          <LeaderRow label={t.totalDue} value={amountLabel(totalAmount)} />
+          <LeaderRow label={t.collected} tone="paid" value={amountLabel(collectedAmount)} />
+          <LeaderRow label={t.remaining} tone="unpaid" value={amountLabel(remainingAmount)} />
+
           {/* Progress bar */}
-          <div className="progress-track" role="progressbar" 
-               aria-valuenow={paidCount} 
-               aria-valuemin={0} 
+          <div className="progress-track" role="progressbar"
+               aria-valuenow={paidCount}
+               aria-valuemin={0}
                aria-valuemax={state.members.length}
-               aria-label="نسبة اللي دفعوا">
-            <div className="progress-fill" 
+               aria-label={t.progressAria}>
+            <div className="progress-fill"
                  style={{ width: `${(paidCount / state.members.length) * 100}%` }} />
           </div>
 
@@ -206,23 +286,24 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
 
         <div className="home-col">
           <div className="section-head">
-            <h2 className="section-title">لسه ما دفعش</h2>
-            <span className="small-muted">{arabicCount(unpaidMembers.length, { one: "عضو", two: "عضوين", few: "أعضاء", many: "عضو" })}</span>
+            <h2 className="section-title">{t.notPaidYet}</h2>
+            <span className="small-muted">{countWords(lang, t, unpaidMembers.length, "member")}</span>
           </div>
 
           <section className="card card-list">
             {unpaidMembers.length === 0 ? (
-              <p className="empty-text">الكل دفع الشهر ده</p>
+              <p className="empty-text">{t.everyonePaidThisMonth}</p>
             ) : (
               unpaidMembers.map((member) => (
                 <MemberRow
                   key={member.id}
                   member={member}
-                  amountLabel={`${formatMoney(amount)} ج`}
+                  amountLabel={amountLabel(amount)}
                   onPay={onPay}
                   canEdit={canEdit}
                   info={info}
-                  remindText={buildReminderText(state, member, info, memberLink(member.id))}
+                  remindText={buildReminderText(state, member, info, memberLink(member.id), lang)}
+                  t={t}
                 />
               ))
             )}
@@ -231,7 +312,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
       </div>
 
       <BottomButton
-        label="ابعت الدفتر للأعضاء"
+        label={t.sendLedgerToMembers}
         icon={<ShareIcon />}
         onClick={onShareRoot}
       />
@@ -241,7 +322,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
 
 // ---------- Members: "/members" ----------
 
-function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache }) {
+function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache, t }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const location = useLocation();
@@ -262,24 +343,28 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
-      <OfflineBanner online={online} fromCache={fromCache} />
+      <OfflineBanner online={online} fromCache={fromCache} t={t} />
 
       <div className="chips">
-        <span className="chip chip-paid">{paidCount} دفعوا</span>
-        <span className="chip chip-unpaid">{unpaidCount} لسه</span>
+        <span className="chip chip-paid">{fill(t.paidCountChip, { count: paidCount })}</span>
+        <span className="chip chip-unpaid">{fill(t.pendingCountChip, { count: unpaidCount })}</span>
       </div>
 
       <section className="card card-table">
         <div className="table-head table-row" aria-hidden="true">
           <span>#</span>
-          <span>العضو</span>
-          <span>الدور</span>
-          <span>الشهر ده</span>
+          <span>{t.colMember}</span>
+          <span>{t.colTurn}</span>
+          <span>{t.colThisMonth}</span>
           <span />
         </div>
         {state.members.map((member, index) => {
           const role =
-            index + 1 < month ? "استلم" : index + 1 === month ? "الحالي" : `شهر ${index + 1}`;
+            index + 1 < month
+              ? t.roleReceived
+              : index + 1 === month
+                ? t.roleCurrent
+                : fill(t.monthOf, { n: index + 1 });
           const paid = isPaid(state, member.id, month);
           return (
             <div
@@ -290,12 +375,12 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
               <span className="t-name">{member.name}</span>
               <span className="t-role">{role}</span>
               <span className={paid ? "status-paid" : "status-unpaid"}>
-                {paid ? "دفع" : "لسه"}
+                {paid ? t.statusPaid : t.statusPending}
               </span>
               <button
                 type="button"
                 className="share-row-btn"
-                aria-label={`مشاركة لينك ${member.name}`}
+                aria-label={fill(t.shareMemberLinkAria, { name: member.name })}
                 onClick={() => onShareMember(member)}
               >
                 <ShareIcon />
@@ -308,7 +393,7 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
       {open && canEdit && (
         <form className="card add-form" onSubmit={submit}>
           <label className="add-label" htmlFor="new-member-name">
-            اسم العضو الجديد
+            {t.newMemberNameLabel}
           </label>
           <input
             id="new-member-name"
@@ -316,12 +401,12 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder="اكتب الاسم"
+            placeholder={t.namePlaceholder}
             autoFocus
           />
           <div className="add-actions">
             <button type="submit" className="primary-btn">
-              إضافة
+              {t.add}
             </button>
             <button
               type="button"
@@ -331,20 +416,20 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                 setName("");
               }}
             >
-              إلغاء
+              {t.cancel}
             </button>
           </div>
         </form>
       )}
 
-      {canEdit && <BottomButton label="إضافة عضو" onClick={() => setOpen(true)} />}
+      {canEdit && <BottomButton label={t.addMember} onClick={() => setOpen(true)} />}
     </div>
   );
 }
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, fromCache }) {
+function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, fromCache, lang, t }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
@@ -379,14 +464,14 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
-      <OfflineBanner online={online} fromCache={fromCache} />
+      <OfflineBanner online={online} fromCache={fromCache} t={t} />
       <section className="card card-list schedule-card">
         {state.members.map((member, index) => (
           <div
             key={member.id}
             className={"schedule-row" + (index + 1 === state.currentMonth ? " row-current" : "")}
           >
-            <span className="schedule-month">شهر {index + 1}</span>
+            <span className="schedule-month">{fill(t.monthOf, { n: index + 1 })}</span>
             <span className="leader-dots" aria-hidden="true" />
             <span className="schedule-name">{member.name}</span>
           </div>
@@ -395,10 +480,10 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
 
       <section className="history-section">
         <h2 className="section-title history-section-title">
-          سجل الشهور اللي فاتت
+          {t.pastMonthsTitle}
         </h2>
         {state.currentMonth <= 1 ? (
-          <p className="small-muted history-empty">لسه مفيش شهور فاتت</p>
+          <p className="small-muted history-empty">{t.noPastMonths}</p>
         ) : (
           pastMonths.map((month) => {
             const open = openMonth === month;
@@ -421,7 +506,10 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                 >
                   <span className="history-head-top">
                     <span className="history-title">
-                      شهر {month} · {pastMonthLabel(month)}
+                      {fill(t.monthAndLabel, {
+                        month,
+                        label: monthLabelForLang(pastMonthLabel(month), lang),
+                      })}
                     </span>
                     <svg
                       className={`history-chevron${open ? " open" : ""}`}
@@ -438,10 +526,14 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                       <path d="m6 9 6 6 6-6" />
                     </svg>
                   </span>
-                  <span className="history-sub">المستلم: {receiver}</span>
+                  <span className="history-sub">{fill(t.historyReceiver, { receiver })}</span>
                   <span className="history-summary">
-                    {paidCount}/{state.members.length} دفعوا · اتجمع{" "}
-                    {formatMoney(collected)} ج
+                    {fill(t.historySummary, {
+                      paid: paidCount,
+                      total: state.members.length,
+                      amount: formatMoney(collected),
+                      currency: t.currencyUnit,
+                    })}
                   </span>
                 </button>
                 {open && (
@@ -463,13 +555,13 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                                 type="button"
                                 className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
                                 aria-pressed={paid}
-                                aria-label={`تبديل حالة دفع ${member.name}`}
+                                aria-label={fill(t.togglePaymentAria, { name: member.name })}
                                 disabled={busyKey === key}
                                 onClick={() =>
                                   toggleHistoryPaid(month, member)
                                 }
                               >
-                                {paid ? "دفع" : "لسه"}
+                                {paid ? t.statusPaid : t.statusPending}
                               </button>
                             ) : (
                               <span
@@ -479,7 +571,7 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                                     : "chip chip-unpaid history-status"
                                 }
                               >
-                                {paid ? "دفع" : "لسه"}
+                                {paid ? t.statusPaid : t.statusPending}
                               </span>
                             )}
                           </div>
@@ -499,7 +591,7 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
 
 // ---------- Member view: "/view?m=<memberId>" ----------
 
-function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }) {
+function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, lang, t }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("m");
@@ -511,16 +603,16 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
     return (
       <div className="page page-view page-enter" key={location.pathname}>
         <header className="view-head">
-          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
+          <h1 className="app-title">{state.name || t.defaultLedgerName}</h1>
           <span className="view-badge">
             <EyeIcon />
-            عرض فقط
+            {t.viewOnly}
           </span>
         </header>
-        <OfflineBanner online={online} fromCache={fromCache} />
+        <OfflineBanner online={online} fromCache={fromCache} t={t} />
         <section className="card slip-card">
-          <h2 className="slip-turn">اللينك ده مش شغال</h2>
-          <p>اطلب لينكك من المدير</p>
+          <h2 className="slip-turn">{t.invalidLinkTitle}</h2>
+          <p>{t.invalidLinkText}</p>
         </section>
       </div>
     );
@@ -529,40 +621,46 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
   const month = state.currentMonth;
   const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
   const paidThisMonth = isPaid(state, member.id, month);
-  const info = dueInfo(state);
+  const info = dueInfo(state, lang);
   const turnText =
     myTurn > month
-      ? `فاضل ${arabicCount(myTurn - month, { one: "شهر", two: "شهرين", few: "شهور", many: "شهر" })}`
+      ? fill(t.turnMonthsLeft, { count: countWords(lang, t, myTurn - month, "month") })
       : myTurn === month
-        ? "دورك الشهر ده"
-        : "استلمت خلاص";
-  const updated = new Date(state.lastUpdated).toLocaleString("ar-EG-u-nu-latn", {
-    day: "numeric",
-    month: "long",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+        ? t.turnThisMonth
+        : t.turnAlreadyReceived;
+  const updated = new Date(state.lastUpdated).toLocaleString(
+    lang === "en" ? "en-US" : "ar-EG-u-nu-latn",
+    {
+      day: "numeric",
+      month: "long",
+      hour: "numeric",
+      minute: "2-digit",
+    },
+  );
 
   return (
     <div className="page page-view page-enter" key={location.pathname}>
       <header className="view-head">
-        <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
+        <h1 className="app-title">{state.name || t.defaultLedgerName}</h1>
         <span className="view-badge">
           <EyeIcon />
-          عرض فقط
+          {t.viewOnly}
         </span>
       </header>
 
-      <OfflineBanner online={online} fromCache={fromCache} />
-      {loadError && <ErrorBanner onRetry={onRetry} />}
-      {needsSetup && <DemoBanner />}
+      <OfflineBanner online={online} fromCache={fromCache} t={t} />
+      {loadError && <ErrorBanner onRetry={onRetry} t={t} />}
+      {needsSetup && <DemoBanner t={t} />}
 
       <section className="card slip-card">
-        <p className="small-muted">ورقة {member.name}</p>
-        <h2 className="slip-turn">دورك: شهر {myTurn}</h2>
+        <p className="small-muted">{fill(t.memberSlipLabel, { name: member.name })}</p>
+        <h2 className="slip-turn">{fill(t.yourTurnMonth, { n: myTurn })}</h2>
         <p className="slip-left">{turnText}</p>
 
-        <LeaderRow label="هتستلم" value={`${formatMoney(receiveAmount)} ج`} />
+        <LeaderRow
+          label={t.youWillReceive}
+          value={`${formatMoney(receiveAmount)} ${t.currencyUnit}`}
+        />
 
         <div className="slip-divider" aria-hidden="true">
           <span className="notch notch-start" />
@@ -571,15 +669,18 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
 
         <div className="slip-pay-row">
           <p className="slip-pay-text">
-            قسط الشهر ده {formatMoney(state.monthlyAmount)} ج
+            {fill(t.thisMonthInstalment, {
+              amount: formatMoney(state.monthlyAmount),
+              currency: t.currencyUnit,
+            })}
           </p>
           {paidThisMonth ? (
             <>
-              <StampCircle big="تم الدفع" tone="paid" className="stamp-sm" />
-              <span className="member-stamp">تم الدفع ✓</span>
+              <StampCircle big={t.paidStamp} tone="paid" className="stamp-sm" />
+              <span className="member-stamp">{t.paidStampCheck}</span>
             </>
           ) : (
-            <StampCircle big="لسه" tone="unpaid" className="stamp-sm" />
+            <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
         </div>
         {!paidThisMonth && info && (
@@ -590,7 +691,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
       </section>
 
       <section className="card roles-card">
-        <h2 className="roles-title">ترتيب الأدوار</h2>
+        <h2 className="roles-title">{t.rolesTitle}</h2>
         {state.members.map((m, index) => {
           const isYou = m.id === member.id;
           const isCurrent = index + 1 === month;
@@ -598,8 +699,8 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
           return (
             <div key={m.id} className={`role-row ${cls}`}>
               <span>
-                شهر {index + 1} · {m.name}
-                {isYou ? " (أنت)" : ""}
+                {fill(t.monthAndLabel, { month: index + 1, label: m.name })}
+                {isYou ? t.roleYouSuffix : ""}
               </span>
               <span className="leader-dots" aria-hidden="true" />
               <span className="num">{index + 1}</span>
@@ -608,7 +709,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
         })}
       </section>
 
-      <p className="updated-text">آخر تحديث من المدير: {updated}</p>
+      <p className="updated-text">{fill(t.lastUpdatedByManager, { date: updated })}</p>
     </div>
   );
 }
@@ -617,7 +718,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }
 
 // Centered confirmation dialog. Focus starts on the cancel button and
 // Escape (or clicking the overlay) closes it.
-function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVariant = "primary", busy = false }) {
+function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVariant = "primary", busy = false, t }) {
   const cancelRef = useRef(null);
 
   useEffect(() => {
@@ -650,7 +751,7 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
             disabled={busy}
             onClick={onClose}
           >
-            إلغاء
+            {t.cancel}
           </button>
           <button
             type="button"
@@ -667,8 +768,8 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
 }
 
 // Section 2: ledger basics, saved together with one button.
-function SettingsDataForm({ state, onSave, canEdit }) {
-  const ledgerName = state.name || "دفتر جمعية العيلة";
+function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
+  const ledgerName = state.name || t.defaultLedgerName;
   const [name, setName] = useState(ledgerName);
   const [amount, setAmount] = useState(String(state.monthlyAmount ?? ""));
   const [monthNum, setMonthNum] = useState(String(state.currentMonth ?? ""));
@@ -703,7 +804,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
   if (ledgerSnapshot !== prevSnapshot) {
     setPrevSnapshot(ledgerSnapshot);
     if (!dirty) {
-      setName(state.name || "دفتر جمعية العيلة");
+      setName(state.name || t.defaultLedgerName);
       setAmount(String(state.monthlyAmount ?? ""));
       setMonthNum(String(state.currentMonth ?? ""));
       setMonthLabel(state.currentMonthLabel || ARABIC_MONTHS[0]);
@@ -731,10 +832,10 @@ function SettingsDataForm({ state, onSave, canEdit }) {
     if (!canEdit) return;
     const nextErrors = {};
     const cleanName = name.trim();
-    if (!cleanName) nextErrors.name = "اكتب اسم الدفتر";
+    if (!cleanName) nextErrors.name = t.errLedgerName;
     const amountValue = Number(amount);
     if (amount.trim() === "" || !Number.isFinite(amountValue) || amountValue < 1) {
-      nextErrors.amount = "المبلغ لازم يكون 1 جنيه على الأقل";
+      nextErrors.amount = t.errAmount;
     }
     const monthValue = Number(monthNum);
     if (
@@ -743,17 +844,17 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       monthValue < 1 ||
       monthValue > state.members.length
     ) {
-      nextErrors.monthNum = `رقم الشهر لازم يكون بين 1 و ${state.members.length}`;
+      nextErrors.monthNum = fill(t.errMonthNumber, { max: state.members.length });
     }
     if (!ARABIC_MONTHS.includes(monthLabel)) {
-      nextErrors.monthLabel = "اختار اسم الشهر من القايمة";
+      nextErrors.monthLabel = t.errMonthName;
     }
     let dueDayValue = null;
     let dueDateValue = null;
     if (dueMode === "fixed") {
       dueDayValue = Number(dueDay);
       if (!Number.isInteger(dueDayValue) || dueDayValue < 1 || dueDayValue > 31) {
-        nextErrors.dueDay = "يوم الاستحقاق لازم يكون من 1 لـ 31";
+        nextErrors.dueDay = t.errDueDay;
       }
     } else if (dueMode === "date") {
       dueDateValue = dueDate;
@@ -767,7 +868,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
           parsed.getDate() === d;
       }
       if (!validDueDate) {
-        nextErrors.dueDate = "اختار تاريخ الاستحقاق";
+        nextErrors.dueDate = t.errDueDate;
       }
     }
     setErrors(nextErrors);
@@ -790,7 +891,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
   return (
     <form onSubmit={submit} noValidate>
       <div className="settings-field">
-        <label htmlFor="settings-name">اسم الدفتر</label>
+        <label htmlFor="settings-name">{t.ledgerNameLabel}</label>
         <input
           id="settings-name"
           className="settings-input"
@@ -810,7 +911,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-amount">المبلغ الشهري (ج)</label>
+        <label htmlFor="settings-amount">{t.monthlyAmountLabel}</label>
         <input
           id="settings-amount"
           className="settings-input"
@@ -832,7 +933,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-month-num">رقم الشهر الحالي</label>
+        <label htmlFor="settings-month-num">{t.currentMonthNumberLabel}</label>
         <input
           id="settings-month-num"
           className="settings-input"
@@ -855,7 +956,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-month-label">اسم الشهر الحالي</label>
+        <label htmlFor="settings-month-label">{t.currentMonthNameLabel}</label>
         <select
           id="settings-month-label"
           className="settings-input"
@@ -870,7 +971,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
         >
           {ARABIC_MONTHS.map((monthName) => (
             <option key={monthName} value={monthName}>
-              {monthName}
+              {monthLabelForLang(monthName, lang)}
             </option>
           ))}
         </select>
@@ -880,7 +981,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-due-mode">ميعاد الاستحقاق</label>
+        <label htmlFor="settings-due-mode">{t.dueDateLabel}</label>
         <select
           id="settings-due-mode"
           className="settings-input"
@@ -891,15 +992,15 @@ function SettingsDataForm({ state, onSave, canEdit }) {
             setDueMode(e.target.value);
           }}
         >
-          <option value="none">بدون تاريخ</option>
-          <option value="fixed">يوم ثابت كل شهر</option>
-          <option value="date">تاريخ محدد للشهر ده</option>
+          <option value="none">{t.dueModeNone}</option>
+          <option value="fixed">{t.dueModeFixed}</option>
+          <option value="date">{t.dueModeDate}</option>
         </select>
       </div>
 
       {dueMode === "fixed" && (
         <div className="settings-field">
-          <label htmlFor="settings-due-day">يوم ثابت كل شهر</label>
+          <label htmlFor="settings-due-day">{t.dueModeFixed}</label>
           <select
             id="settings-due-day"
             className="settings-input"
@@ -914,7 +1015,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
           >
             {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
               <option key={day} value={day}>
-                يوم {day}
+                {fill(t.dayOption, { day })}
               </option>
             ))}
           </select>
@@ -926,7 +1027,7 @@ function SettingsDataForm({ state, onSave, canEdit }) {
 
       {dueMode === "date" && (
         <div className="settings-field">
-          <label htmlFor="settings-due-date">تاريخ محدد للشهر ده</label>
+          <label htmlFor="settings-due-date">{t.dueModeDate}</label>
           <input
             id="settings-due-date"
             className="settings-input"
@@ -947,14 +1048,14 @@ function SettingsDataForm({ state, onSave, canEdit }) {
       )}
 
       <button type="submit" className="primary-btn settings-save-btn" disabled={saving || !canEdit}>
-        حفظ البيانات
+        {t.saveData}
       </button>
     </form>
   );
 }
 
 // Section 3: one editable row per member. Renaming saves on blur/Enter.
-function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, canEdit }) {
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, canEdit, t }) {
   const [value, setValue] = useState(member.name);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -999,7 +1100,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         type="text"
         value={value}
         disabled={busy || !canEdit}
-        aria-label={`تعديل اسم ${member.name}`}
+        aria-label={fill(t.editNameAria, { name: member.name })}
         onChange={(e) => {
           setDirty(true);
           setValue(e.target.value);
@@ -1015,7 +1116,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       <button
         type="button"
         className="arrow-btn"
-        aria-label={`قدّم ${member.name}`}
+        aria-label={fill(t.moveEarlierAria, { name: member.name })}
         disabled={index === 0 || busy || !canEdit}
         onClick={() => move("up")}
       >
@@ -1024,7 +1125,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       <button
         type="button"
         className="arrow-btn"
-        aria-label={`أخّر ${member.name}`}
+        aria-label={fill(t.moveLaterAria, { name: member.name })}
         disabled={index === count - 1 || busy || !canEdit}
         onClick={() => move("down")}
       >
@@ -1033,7 +1134,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       <button
         type="button"
         className="delete-icon-btn"
-        aria-label={`حذف ${member.name}`}
+        aria-label={fill(t.deleteMemberAria, { name: member.name })}
         disabled={count <= 2 || !canEdit}
         onClick={() => onDeleteRequest(member)}
       >
@@ -1062,6 +1163,9 @@ function Settings({
   onResetLedger,
   themePreference,
   onThemePreferenceChange,
+  lang,
+  t,
+  onLangChange,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -1082,15 +1186,17 @@ function Settings({
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
-        <OfflineBanner online={online} fromCache={fromCache} />
+        <OfflineBanner online={online} fromCache={fromCache} t={t} />
         <div className="loading-wrap" aria-busy="true">
           <div className="spinner" aria-hidden="true" />
-          <p className="loading-text">بنجهز الدفتر...</p>
+          <p className="loading-text">{t.loadingLedger}</p>
         </div>
         <ThemeSettingsSection
           themePreference={themePreference}
           onThemePreferenceChange={onThemePreferenceChange}
+          t={t}
         />
+        <LanguageSettingsSection lang={lang} onLangChange={onLangChange} t={t} />
       </div>
     );
   }
@@ -1099,19 +1205,21 @@ function Settings({
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
-        <OfflineBanner online={online} fromCache={fromCache} />
-        <h2 className="settings-title">إعدادات المدير</h2>
+        <OfflineBanner online={online} fromCache={fromCache} t={t} />
+        <h2 className="settings-title">{t.managerSettings}</h2>
         <ThemeSettingsSection
           themePreference={themePreference}
           onThemePreferenceChange={onThemePreferenceChange}
+          t={t}
         />
+        <LanguageSettingsSection lang={lang} onLangChange={onLangChange} t={t} />
         <section className="card settings-gate">
-          <p className="settings-gate-text">الصفحة دي للمدير بس</p>
+          <p className="settings-gate-text">{t.managerOnlyText}</p>
           <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
-            دخول المدير
+            {t.signInManager}
           </button>
           <Link className="settings-home-link" to="/">
-            رجوع للصفحة الرئيسية
+            {t.backToHome}
           </Link>
         </section>
       </div>
@@ -1136,7 +1244,7 @@ function Settings({
     const ok = await onDeleteMember(target.id);
     setModalBusy(false);
     setMemberToDelete(null);
-    if (ok) showToast(`اتحذف ${target.name}`);
+    if (ok) showToast(fill(t.deletedMember, { name: target.name }));
   }
 
   async function confirmAdvance() {
@@ -1146,7 +1254,11 @@ function Settings({
     setModalBusy(false);
     if (result) {
       setShowAdvance(false);
-      showToast(`بدأنا شهر ${result.currentMonthLabel}`);
+      showToast(
+        fill(t.advanceStarted, {
+          label: monthLabelForLang(result.currentMonthLabel, lang),
+        }),
+      );
       navigate("/");
     }
   }
@@ -1163,7 +1275,7 @@ function Settings({
     setModalBusy(false);
     if (ok) {
       setShowReset(false);
-      showToast("اتصفّر الدفتر، بدأنا من شهر 1");
+      showToast(t.resetDone);
       navigate("/");
     }
   }
@@ -1171,22 +1283,24 @@ function Settings({
   return (
     <div className="page page-settings">
       <Header state={state} {...headerProps} />
-      <OfflineBanner online={online} fromCache={fromCache} />
-      <h2 className="settings-title">إعدادات المدير</h2>
+      <OfflineBanner online={online} fromCache={fromCache} t={t} />
+      <h2 className="settings-title">{t.managerSettings}</h2>
 
       <ThemeSettingsSection
         themePreference={themePreference}
         onThemePreferenceChange={onThemePreferenceChange}
+        t={t}
       />
+      <LanguageSettingsSection lang={lang} onLangChange={onLangChange} t={t} />
 
       <div className="settings-grid">
         <section className="card settings-card settings-area-data">
-          <h3 className="settings-section-title">بيانات الجمعية</h3>
-          <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} />
+          <h3 className="settings-section-title">{t.ledgerDetailsTitle}</h3>
+          <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} lang={lang} t={t} />
         </section>
 
         <section className="card settings-card settings-area-members">
-          <h3 className="settings-section-title">الأعضاء وترتيب الأدوار</h3>
+          <h3 className="settings-section-title">{t.membersAndTurnsTitle}</h3>
           <div>
             {state.members.map((member, index) => (
               <MemberSettingsRow
@@ -1198,18 +1312,22 @@ function Settings({
                 onMove={onMoveMember}
                 onDeleteRequest={setMemberToDelete}
                 canEdit={canEdit}
+                t={t}
               />
             ))}
           </div>
           {state.members.length <= 2 && (
-            <p className="settings-note">لازم يفضل على الأقل عضوين في الجمعية</p>
+            <p className="settings-note">{t.minMembersNote}</p>
           )}
         </section>
 
         <section className="card settings-card settings-area-pay">
-          <h3 className="settings-section-title">دفع الشهر ده</h3>
+          <h3 className="settings-section-title">{t.thisMonthPaymentsTitle}</h3>
           <p className="small-muted" style={{ margin: "0 0 8px" }}>
-            شهر {month} · {state.currentMonthLabel}
+            {fill(t.monthAndLabel, {
+              month,
+              label: monthLabelForLang(state.currentMonthLabel, lang),
+            })}
           </p>
           <div>
             {state.members.map((member) => {
@@ -1222,11 +1340,11 @@ function Settings({
                       type="button"
                       className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
                       aria-pressed={paid}
-                      aria-label={`تبديل حالة دفع ${member.name}`}
+                      aria-label={fill(t.togglePaymentAria, { name: member.name })}
                       disabled={payBusy.has(member.id)}
                       onClick={() => togglePaid(member)}
                     >
-                      {paid ? "دفع" : "لسه"}
+                      {paid ? t.statusPaid : t.statusPending}
                     </button>
                   ) : (
                     <span
@@ -1236,7 +1354,7 @@ function Settings({
                           : "chip chip-unpaid history-status"
                       }
                     >
-                      {paid ? "دفع" : "لسه"}
+                      {paid ? t.statusPaid : t.statusPending}
                     </span>
                   )}
                 </div>
@@ -1246,9 +1364,9 @@ function Settings({
         </section>
 
         <section className="card settings-card settings-area-advance">
-          <h3 className="settings-section-title">الشهر اللي بعده</h3>
+          <h3 className="settings-section-title">{t.nextMonthTitle}</h3>
           {isLastMonth ? (
-            <p className="last-month-note">دي آخر شهر في الجمعية</p>
+            <p className="last-month-note">{t.lastMonthNote}</p>
           ) : (
             <button
               type="button"
@@ -1256,57 +1374,65 @@ function Settings({
               disabled={!canEdit}
               onClick={() => setShowAdvance(true)}
             >
-              إنهاء الشهر والانتقال للشهر اللي بعده
+              {t.advanceMonthButton}
             </button>
           )}
         </section>
 
         <section className="card settings-card settings-area-reset">
-          <h3 className="settings-section-title danger-zone-title">إعادة التهيئة</h3>
+          <h3 className="settings-section-title danger-zone-title">{t.resetTitle}</h3>
           <button
             type="button"
             className="danger-outline-btn"
             disabled={!canEdit}
             onClick={openReset}
           >
-            تصفير الدفتر وبدء جمعية جديدة
+            {t.resetLedgerButton}
           </button>
         </section>
       </div>
 
       {memberToDelete && (
         <Modal
-          title={`حذف ${memberToDelete.name} من الجمعية؟`}
+          title={fill(t.deleteMemberTitle, { name: memberToDelete.name })}
           onClose={() => setMemberToDelete(null)}
           onConfirm={confirmDelete}
-          confirmLabel="حذف"
+          confirmLabel={t.deleteAction}
           confirmVariant="danger"
           busy={modalBusy}
+          t={t}
         >
-          <p className="modal-text">هيتشال من الجمعية، وهيتمسح من كل مدفوعات الشهور.</p>
+          <p className="modal-text">{t.deleteMemberText}</p>
         </Modal>
       )}
 
       {showAdvance && (
         <Modal
-          title="إنهاء الشهر الحالي؟"
+          title={t.advanceConfirmTitle}
           onClose={() => setShowAdvance(false)}
           onConfirm={confirmAdvance}
-          confirmLabel="بدء الشهر اللي بعده"
+          confirmLabel={t.advanceConfirmButton}
           busy={modalBusy}
+          t={t}
         >
           <div>
             <LeaderRow
-              label="الشهر الحالي"
-              value={`شهر ${month} · ${state.currentMonthLabel}`}
+              label={t.currentMonthText}
+              value={fill(t.monthAndLabel, {
+                month,
+                label: monthLabelForLang(state.currentMonthLabel, lang),
+              })}
             />
-            <LeaderRow label="المستلم" value={currentReceiver ? currentReceiver.name : "—"} />
+            <LeaderRow label={t.receiver} value={currentReceiver ? currentReceiver.name : "—"} />
             <LeaderRow
-              label="الشهر اللي بعده"
-              value={`شهر ${month + 1} · ${nextLabel}`}
+              label={t.nextMonthTitle}
+              value={fill(t.monthAndLabel, {
+                month: month + 1,
+                label: monthLabelForLang(nextLabel, lang),
+              })}
             />
             <LeaderRow
-              label="المستلم اللي بعده"
+              label={t.nextReceiverText}
               value={nextReceiver ? nextReceiver.name : "—"}
             />
           </div>
@@ -1315,22 +1441,23 @@ function Settings({
 
       {showReset && (
         <Modal
-          title="تصفير الدفتر؟"
+          title={t.resetConfirmTitle}
           onClose={() => setShowReset(false)}
           onConfirm={confirmReset}
-          confirmLabel="تصفير وبدء من جديد"
+          confirmLabel={t.resetConfirmButton}
           confirmVariant="danger"
           busy={modalBusy}
+          t={t}
         >
-          <p className="modal-text">لما تأكد، اللي هيحصل بالظبط:</p>
+          <p className="modal-text">{t.resetIntroText}</p>
           <ul className="modal-list">
-            <li>هتتمسح كل المدفوعات المسجلة</li>
-            <li>هنرجع لشهر 1 من جديد</li>
-            <li>هتتمسح ملاحظات حالة الأعضاء</li>
-            <li>الأعضاء وترتيب الأدوار والمبلغ واسم الدفتر هيفضلوا زي ما هما</li>
+            <li>{t.resetBullet1}</li>
+            <li>{t.resetBullet2}</li>
+            <li>{t.resetBullet3}</li>
+            <li>{t.resetBullet4}</li>
           </ul>
           <div className="settings-field" style={{ marginBottom: 0 }}>
-            <label htmlFor="reset-start-label">شهر بداية الجمعية الجديدة</label>
+            <label htmlFor="reset-start-label">{t.resetStartMonthLabel}</label>
             <select
               id="reset-start-label"
               className="settings-input"
@@ -1340,7 +1467,7 @@ function Settings({
             >
               {ARABIC_MONTHS.map((monthName) => (
                 <option key={monthName} value={monthName}>
-                  {monthName}
+                  {monthLabelForLang(monthName, lang)}
                 </option>
               ))}
             </select>
@@ -1368,6 +1495,37 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [toast, setToast] = useState(null);
   const toastTimer = useRef(null);
+  const [lang, setLangState] = useState(readLang);
+  const t = STRINGS[lang];
+  const [installPromptEvent, setInstallPromptEvent] = useState(
+    () => window.__gameyaInstallPrompt || null,
+  );
+  const [installDismissed, setInstallDismissed] = useState(() => {
+    try {
+      return window.localStorage.getItem("gameya-install-dismissed") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [standalone] = useState(isStandaloneDisplay);
+  const [iosSafari] = useState(isIosSafari);
+  const [updateAvailable, setUpdateAvailable] = useState(
+    () => Boolean(window.__gameyaUpdateAvailable),
+  );
+
+  function setLang(next) {
+    if (next !== "ar" && next !== "en") return;
+    setLangState(next);
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, next);
+    } catch {
+      // Storage unavailable; language still applies for this session.
+    }
+  }
+
+  function toggleLang() {
+    setLang(lang === "en" ? "ar" : "en");
+  }
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -1381,12 +1539,62 @@ export default function App() {
     };
   }, []);
 
+  // Keep <html lang/dir> in sync with the chosen language.
+  useEffect(() => {
+    const root = document.documentElement;
+    root.lang = lang;
+    root.dir = lang === "en" ? "ltr" : "rtl";
+    try {
+      window.localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch {
+      // Storage unavailable; language still applies for this session.
+    }
+  }, [lang]);
+
   // Set document.title to match the ledger name
   useEffect(() => {
     if (state) {
-      document.title = state.name || "دفتر جمعية العيلة";
+      document.title = state.name || t.defaultLedgerName;
     }
-  }, [state]);
+  }, [state, t]);
+
+  // Install prompt: stash the deferred event (main.jsx also captures it
+  // before first paint and re-dispatches it as a custom event).
+  useEffect(() => {
+    function onBeforeInstallPrompt(event) {
+      event.preventDefault();
+      window.__gameyaInstallPrompt = event;
+      setInstallPromptEvent(event);
+    }
+    function onInstallPromptEvent() {
+      if (window.__gameyaInstallPrompt) {
+        setInstallPromptEvent(window.__gameyaInstallPrompt);
+      }
+    }
+    function onAppInstalled() {
+      window.__gameyaInstallPrompt = null;
+      setInstallPromptEvent(null);
+    }
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("gameya:install-prompt", onInstallPromptEvent);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("gameya:install-prompt", onInstallPromptEvent);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  // Service-worker update detected in main.jsx.
+  useEffect(() => {
+    function onUpdateAvailable() {
+      setUpdateAvailable(true);
+    }
+    window.addEventListener("gameya:update-available", onUpdateAvailable);
+    return () => {
+      window.removeEventListener("gameya:update-available", onUpdateAvailable);
+    };
+  }, []);
 
   useEffect(() => {
     function handleOnline() {
@@ -1455,11 +1663,11 @@ export default function App() {
       setUser(u || null);
       setAuthReady(true);
       if (u && u.email === MANAGER_EMAIL) {
-        ensureSeeded().catch(() => showToast(WRITE_ERROR));
+        ensureSeeded().catch(() => showToast(t.writeError));
       }
     });
     return unsub;
-  }, [showToast]);
+  }, [showToast, t]);
 
   const isManager = Boolean(user && user.email === MANAGER_EMAIL);
   const canEdit = isManager && online && !fromCache;
@@ -1475,7 +1683,7 @@ export default function App() {
       ) {
         return;
       }
-      showToast("حصلت مشكلة، حاول تاني");
+      showToast(t.authError);
     }
   }
 
@@ -1483,7 +1691,7 @@ export default function App() {
     try {
       await signOutManager();
     } catch {
-      showToast("حصلت مشكلة، حاول تاني");
+      showToast(t.authError);
     }
   }
 
@@ -1493,7 +1701,7 @@ export default function App() {
       await markPaid(id);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1504,7 +1712,7 @@ export default function App() {
       await addMember(name);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1513,10 +1721,10 @@ export default function App() {
     if (!canEdit) return false;
     try {
       await updateSettings(data);
-      showToast("اتحفظت البيانات");
+      showToast(t.savedData);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1525,10 +1733,10 @@ export default function App() {
     if (!canEdit) return false;
     try {
       await renameMember(id, name);
-      showToast("اتحفظ الاسم");
+      showToast(t.savedName);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1539,7 +1747,7 @@ export default function App() {
       await moveMember(id, direction);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1550,7 +1758,7 @@ export default function App() {
       await deleteMember(id);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1561,7 +1769,7 @@ export default function App() {
       await setPaid(id, paid);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1572,7 +1780,7 @@ export default function App() {
       await setPaidForMonth(month, memberId, paid);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
@@ -1582,7 +1790,7 @@ export default function App() {
     try {
       return await advanceMonth();
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return null;
     }
   }
@@ -1593,18 +1801,54 @@ export default function App() {
       await resetLedger(startLabel);
       return true;
     } catch {
-      showToast(WRITE_ERROR);
+      showToast(t.writeError);
       return false;
     }
   }
 
   function handleShareRoot() {
-    shareOrCopy(rootLink(), "اتنسخ لينك الدفتر", showToast);
+    shareOrCopy(rootLink(), t.copyLedgerLink, showToast, t.writeError);
   }
 
   function handleShareMember(member) {
-    shareOrCopy(memberLink(member.id), `اتنسخ لينك ${member.name}`, showToast);
+    shareOrCopy(
+      memberLink(member.id),
+      fill(t.copyMemberLink, { name: member.name }),
+      showToast,
+      t.writeError,
+    );
   }
+
+  async function handleInstall() {
+    if (!installPromptEvent) return;
+    const promptEvent = installPromptEvent;
+    try {
+      await promptEvent.prompt();
+      await promptEvent.userChoice;
+    } catch {
+      // Prompt already used or unavailable; just clear it below.
+    } finally {
+      window.__gameyaInstallPrompt = null;
+      setInstallPromptEvent(null);
+    }
+  }
+
+  function handleDismissInstall() {
+    setInstallDismissed(true);
+    try {
+      window.localStorage.setItem("gameya-install-dismissed", "1");
+    } catch {
+      // Storage unavailable; card stays hidden for this session only.
+    }
+  }
+
+  const installCard = {
+    visible:
+      !installDismissed && !standalone && Boolean(installPromptEvent || iosSafari),
+    ios: !installPromptEvent && iosSafari,
+    onInstall: handleInstall,
+    onDismiss: handleDismissInstall,
+  };
 
   const headerProps = {
     needsSetup: Boolean(state?.needsSetup) && !fromCache,
@@ -1616,6 +1860,9 @@ export default function App() {
     onShareRoot: handleShareRoot,
     effectiveTheme: theme.effectiveTheme,
     onToggleTheme: theme.toggleTheme,
+    lang,
+    t,
+    onToggleLang: toggleLang,
   };
 
   let content;
@@ -1624,12 +1871,12 @@ export default function App() {
       <div className="page page-enter" key="loading">
         {loadError ? (
           <div className="loading-wrap">
-            <ErrorBanner onRetry={handleRetry} />
+            <ErrorBanner onRetry={handleRetry} t={t} />
           </div>
         ) : (
           <div className="loading-wrap" aria-busy={loading}>
             <div className="spinner" aria-hidden="true" />
-            <p className="loading-text">بنجهز الدفتر...</p>
+            <p className="loading-text">{t.loadingLedger}</p>
           </div>
         )}
       </div>
@@ -1649,6 +1896,9 @@ export default function App() {
                 headerProps={headerProps}
                 onPay={handlePay}
                 onShareRoot={handleShareRoot}
+                lang={lang}
+                t={t}
+                installCard={installCard}
               />
             }
           />
@@ -1663,6 +1913,8 @@ export default function App() {
                 headerProps={headerProps}
                 onAdd={handleAdd}
                 onShareMember={handleShareMember}
+                lang={lang}
+                t={t}
               />
             }
           />
@@ -1676,6 +1928,8 @@ export default function App() {
                 fromCache={fromCache}
                 headerProps={headerProps}
                 onSetPaidForMonth={handleSetPaidForMonth}
+                lang={lang}
+                t={t}
               />
             }
           />
@@ -1701,6 +1955,9 @@ export default function App() {
                 onResetLedger={handleResetLedger}
                 themePreference={theme.preference}
                 onThemePreferenceChange={theme.setPreference}
+                lang={lang}
+                t={t}
+                onLangChange={setLang}
               />
             }
           />
@@ -1714,6 +1971,8 @@ export default function App() {
                 onRetry={handleRetry}
                 online={online}
                 fromCache={fromCache}
+                lang={lang}
+                t={t}
               />
             }
           />
@@ -1728,6 +1987,9 @@ export default function App() {
                 headerProps={headerProps}
                 onPay={handlePay}
                 onShareRoot={handleShareRoot}
+                lang={lang}
+                t={t}
+                installCard={installCard}
               />
             }
           />
@@ -1739,6 +2001,18 @@ export default function App() {
   return (
     <>
       {content}
+      {updateAvailable && (
+        <div className="update-bar" role="status">
+          <span className="update-bar-text">{t.updateAvailableText}</span>
+          <button
+            type="button"
+            className="update-btn"
+            onClick={() => window.location.reload()}
+          >
+            {t.updateNowButton}
+          </button>
+        </div>
+      )}
       {toast && (
         <div className="toast" role="status">
           {toast}

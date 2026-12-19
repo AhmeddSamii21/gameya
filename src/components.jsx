@@ -1,6 +1,6 @@
 import { NavLink } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
-import { arabicCount } from "./arabic";
+import { fill, countWords } from "./i18n";
 
 // --- Small inline SVG icons (stroke 1.8, round caps) ---
 
@@ -81,23 +81,19 @@ export function EyeIcon() {
 
 // --- Banners (loading errors and demo data) ---
 
-export function ErrorBanner({ onRetry }) {
+export function ErrorBanner({ onRetry, t }) {
   return (
     <div className="error-banner" role="alert">
-      <span>مش قادرين نوصل للدفتر دلوقتي، اتأكد من النت وحاول تاني</span>
+      <span>{t.errorBannerText}</span>
       <button type="button" className="retry-btn" onClick={onRetry}>
-        حاول تاني
+        {t.tryAgain}
       </button>
     </div>
   );
 }
 
-export function DemoBanner() {
-  return (
-    <p className="demo-banner">
-      دي بيانات تجريبية — الدفتر الحقيقي هيتجهز أول ما المدير يسجّل دخول
-    </p>
-  );
+export function DemoBanner({ t }) {
+  return <p className="demo-banner">{t.demoBannerText}</p>;
 }
 
 // --- Shared header for the 3 tab screens ---
@@ -113,21 +109,36 @@ export function Header({
   onShareRoot,
   effectiveTheme,
   onToggleTheme,
+  lang,
+  t,
+  onToggleLang,
 }) {
   return (
     <header className="top-head">
       <div className="top-row">
         <div>
-          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
+          <h1 className="app-title">{state.name || t.defaultLedgerName}</h1>
           <p className="app-sub">
-            قسط {state.monthlyAmount.toLocaleString("en-US")} ج · {arabicCount(state.members.length, { one: "عضو", two: "عضوين", few: "أعضاء", many: "عضو" })} · شهري
+            {fill(t.headerSub, {
+              amount: state.monthlyAmount.toLocaleString("en-US"),
+              currency: t.currencyUnit,
+              members: countWords(lang, t, state.members.length, "member"),
+            })}
           </p>
         </div>
         <div className="header-actions">
           <button
             type="button"
+            className="icon-btn lang-btn"
+            aria-label={lang === "ar" ? t.languageEnglish : t.languageArabic}
+            onClick={onToggleLang}
+          >
+            {lang === "ar" ? t.toggleToEnglishLabel : t.toggleToArabicLabel}
+          </button>
+          <button
+            type="button"
             className="icon-btn"
-            aria-label={effectiveTheme === "dark" ? "تشغيل الوضع الفاتح" : "تشغيل الوضع الليلي"}
+            aria-label={effectiveTheme === "dark" ? t.switchToLight : t.switchToDark}
             onClick={onToggleTheme}
           >
             {effectiveTheme === "dark" ? <SunIcon /> : <MoonIcon />}
@@ -135,7 +146,7 @@ export function Header({
           <button
             type="button"
             className="icon-btn"
-            aria-label="مشاركة"
+            aria-label={t.shareAria}
             onClick={onShareRoot}
           >
             <ShareIcon />
@@ -146,47 +157,47 @@ export function Header({
       <div className="auth-row">
         {authMode === "manager" ? (
           <>
-            <span className="manager-pill">المدير</span>
+            <span className="manager-pill">{t.managerPill}</span>
             <NavLink
               to="/settings"
               className="icon-btn gear-link"
-              aria-label="إعدادات المدير"
+              aria-label={t.managerSettings}
             >
               <GearIcon />
             </NavLink>
             <button type="button" className="signout-btn" onClick={onSignOut}>
-              خروج
+              {t.signOut}
             </button>
           </>
         ) : authMode === "other" ? (
           <>
-            <span className="manager-note">الحساب ده مش المدير</span>
+            <span className="manager-note">{t.notManagerNote}</span>
             <button type="button" className="signout-btn" onClick={onSignOut}>
-              خروج
+              {t.signOut}
             </button>
           </>
         ) : (
           <button type="button" className="manager-btn" onClick={onSignIn}>
-            دخول المدير
+            {t.signInManager}
           </button>
         )}
       </div>
 
-      <nav className="tabs" aria-label="التنقل الرئيسي">
+      <nav className="tabs" aria-label={t.mainNavAria}>
         <NavLink to="/" end className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
-          الشهر ده
+          {t.tabThisMonth}
         </NavLink>
         <NavLink to="/members" className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
-          الأعضاء
+          {t.tabMembers}
         </NavLink>
         <NavLink to="/schedule" className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
-          الجدول
+          {t.tabSchedule}
         </NavLink>
       </nav>
 
-      {loadError && <ErrorBanner onRetry={onRetry} />}
+      {loadError && <ErrorBanner onRetry={onRetry} t={t} />}
 
-      {needsSetup && <DemoBanner />}
+      {needsSetup && <DemoBanner t={t} />}
     </header>
   );
 }
@@ -216,10 +227,10 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, t }) {
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const note = info?.text ?? "لسه ما دفعش";
+  const note = info?.text ?? t.notPaidYet;
   const tone = info?.tone ?? "muted";
   
   const handlePay = async () => {
@@ -251,9 +262,9 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
               href={`https://wa.me/?text=${encodeURIComponent(remindText)}`}
               target="_blank"
               rel="noreferrer"
-              aria-label={`ذكّر ${member.name} على واتساب`}
+              aria-label={fill(t.remindMemberAria, { name: member.name })}
             >
-              ذكّر
+              {t.remindButton}
             </a>
           )}
           <button
@@ -262,10 +273,10 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
             onClick={handlePay}
             disabled={busy || leaving}
           >
-            {busy ? "جاري" : "سجّل"}
+            {busy ? t.memberBusy : t.markPaidButton}
           </button>
           {leaving && (
-            <span className="payment-stamp">تم الدفع ✓</span>
+            <span className="payment-stamp">{t.paidStampCheck}</span>
           )}
         </span>
       )}

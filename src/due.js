@@ -1,8 +1,14 @@
 // Due-date notes are computed from the real date, never stored.
-import { arabicCount } from "./arabic";
 import { ARABIC_MONTHS } from "./data/store";
+import { STRINGS, fill, countWords, monthLabelForLang } from "./i18n";
 
-export function dueInfo(state, today = new Date()) {
+export function dueInfo(state, lang = "ar", today = new Date()) {
+  // Backwards-compatible: dueInfo(state, todayDate) as before.
+  if (lang instanceof Date) {
+    today = lang;
+    lang = "ar";
+  }
+  const t = STRINGS[lang] || STRINGS.ar;
   if (!state || !today || Number.isNaN(today.getTime())) return null;
 
   const todayMidnight = new Date(
@@ -24,7 +30,7 @@ export function dueInfo(state, today = new Date()) {
     ).getDate();
     const dueDay = Math.min(day, lastDay);
     dueDateObj = new Date(today.getFullYear(), today.getMonth(), dueDay);
-    label = `آخر ميعاد للدفع: يوم ${day} من كل شهر`;
+    label = fill(t.dueLabelFixed, { day });
   } else if (state.dueMode === "date") {
     const raw = state.dueDate;
     if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
@@ -40,7 +46,11 @@ export function dueInfo(state, today = new Date()) {
       return null;
     }
     dueDateObj = parsed;
-    label = `آخر ميعاد للدفع: ${day} ${ARABIC_MONTHS[month - 1]} ${year}`;
+    label = fill(t.dueLabelDate, {
+      day,
+      month: monthLabelForLang(ARABIC_MONTHS[month - 1], lang),
+      year,
+    });
   } else {
     return null;
   }
@@ -56,11 +66,15 @@ export function dueInfo(state, today = new Date()) {
 
   let text;
   if (diffDays > 0) {
-    text = `باقي ${arabicCount(diffDays, { one: "يوم", two: "يومين", few: "أيام", many: "يوم" })}`;
+    text = fill(t.dueRemaining, {
+      count: countWords(lang, t, diffDays, "day"),
+    });
   } else if (diffDays === 0) {
-    text = "آخر ميعاد النهارده";
+    text = t.dueToday;
   } else {
-    text = `متأخر ${arabicCount(-diffDays, { one: "يوم", two: "يومين", few: "أيام", many: "يوم" })}`;
+    text = fill(t.dueOverdue, {
+      count: countWords(lang, t, -diffDays, "day"),
+    });
   }
 
   const tone = diffDays < 0 ? "danger" : diffDays <= 3 ? "warn" : "muted";

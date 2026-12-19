@@ -91,6 +91,14 @@
   100% { opacity: 0; transform: translateX(-14px); }
 }
 
+@keyframes row-out-ltr {
+  0% { opacity: 1; }
+  60% { opacity: 1; }
+  100% { opacity: 0; transform: translateX(14px); }
+}
+
+[dir="ltr"] .row-leaving { animation-name: row-out-ltr; }
+
 /* Modal animation */
 @keyframes modal-in {
   from { opacity: 0; transform: translateY(12px) scale(.97); }
@@ -117,6 +125,11 @@
   border-radius: 999px;
   background: linear-gradient(90deg, var(--paid), var(--progress-end));
   transition: width .6s ease;
+}
+
+/* In RTL the fill grows from the right (inline-start), so mirror the gradient. */
+[dir="rtl"] .progress-fill {
+  background: linear-gradient(-90deg, var(--paid), var(--progress-end));
 }
 
 /* Payment stamp */
@@ -250,10 +263,18 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   cursor: pointer;
 }
 
+.top-row > div:first-child { min-width: 0; }
+
 .header-actions {
   display: flex;
   gap: 8px;
   flex-shrink: 0;
+}
+
+.lang-btn {
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
 }
 
 .tabs {
@@ -502,6 +523,14 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .status-paid { color: var(--paid); font-weight: 600; white-space: nowrap; text-align: end; }
 .status-unpaid { color: var(--unpaid); font-weight: 600; white-space: nowrap; text-align: end; }
 
+/* English labels ("Received", "Pending") need wider columns than Arabic. */
+[dir="ltr"] .table-row {
+  grid-template-columns: 20px minmax(0, 1fr) 78px 64px 44px;
+  column-gap: 8px;
+}
+
+[dir="ltr"] .t-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
 /* Add member form */
 .add-form { display: flex; flex-direction: column; gap: 10px; }
 .add-label { font-weight: 600; }
@@ -578,7 +607,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   min-height: 56px;
   border: none;
   background: transparent;
-  text-align: right;
+  text-align: start;
   cursor: pointer;
   display: flex;
   flex-direction: column;
@@ -756,6 +785,84 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 }
 
 .bottom-btn:active { background: var(--primary-dark); }
+
+/* Install card (Home, above the month card) */
+.install-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.install-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.install-btn { flex-shrink: 0; }
+
+.install-close-btn {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  border-radius: 50%;
+  border: none;
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  font-size: 22px;
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* Service-worker update bar */
+.update-bar {
+  position: fixed;
+  bottom: 88px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(390px, calc(100vw - 32px));
+  background: var(--ink);
+  color: var(--on-ink);
+  border-radius: var(--radius-btn);
+  box-shadow: var(--shadow-card);
+  padding: 10px;
+  padding-inline-start: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  z-index: 30;
+  animation: toast-in .3s ease both;
+}
+
+.update-bar-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.update-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 12px;
+  background: var(--primary);
+  color: var(--on-accent);
+  font-weight: 600;
+  font-size: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.update-btn:active { background: var(--primary-dark); }
 
 :focus-visible {
   outline: 2px solid var(--primary);
@@ -1197,6 +1304,10 @@ select.settings-input { cursor: pointer; }
   .table-row {
     grid-template-columns: 24px 1fr 120px 100px 44px;
     column-gap: 12px;
+  }
+
+  [dir="ltr"] .table-row {
+    grid-template-columns: 24px minmax(0, 1fr) 96px 84px 44px;
   }
 
   .body-row { min-height: 56px; }

@@ -22,6 +22,40 @@
   --shadow-btn: 0 20px 32px -16px rgba(29, 78, 137, .5);
   --you-bg: #FCE9DC;
   --you-text: #8A4A1F;
+  --input-bg: var(--bg);
+  --offline-bg: #FBF3E2;
+  --stamp-bg: rgba(226, 241, 232, .85);
+  --progress-end: #3E8A63;
+  --on-accent: #FFFFFF;
+  --on-ink: #FFFFFF;
+  --danger-active: #9c3f28;
+}
+
+:root[data-theme="dark"] {
+  --bg: #0F141A;
+  --card: #1A222C;
+  --ink: #EDF2F7;
+  --muted: #9FB0C0;
+  --primary: #5B93D6;
+  --primary-dark: #7FB0E8;
+  --primary-tint: #1E3049;
+  --line: #2A3644;
+  --dot: #43536A;
+  --paid: #4CC38A;
+  --paid-tint: #173528;
+  --unpaid: #FF8A70;
+  --unpaid-tint: #3D231C;
+  --amber: #E5B567;
+  --shadow-card: 0 22px 44px -26px rgba(0,0,0,.65);
+  --you-bg: #3A2A1C;
+  --you-text: #F2B183;
+  --input-bg: var(--card);
+  --offline-bg: #332A16;
+  --stamp-bg: rgba(23, 53, 40, .85);
+  --progress-end: #4CC38A;
+  --on-accent: #0F141A;
+  --on-ink: #0F141A;
+  --danger-active: #F0765C;
 }
 
 /* Page entrance animations */
@@ -81,7 +115,7 @@
 .progress-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--paid), #3E8A63);
+  background: linear-gradient(90deg, var(--paid), var(--progress-end));
   transition: width .6s ease;
 }
 
@@ -96,7 +130,7 @@
   border-radius: 10px;
   padding: 2px 10px;
   font-weight: 700;
-  background: rgba(226, 241, 232, .85);
+  background: var(--stamp-bg);
   animation: stamp-in .25s ease both;
 }
 
@@ -111,7 +145,7 @@
   border-radius: 10px;
   padding: 2px 10px;
   font-weight: 700;
-  background: rgba(226, 241, 232, .85);
+  background: var(--stamp-bg);
   animation: stamp-in .3s ease .15s both;
 }
 
@@ -214,6 +248,12 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   align-items: center;
   justify-content: center;
   cursor: pointer;
+}
+
+.header-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .tabs {
@@ -372,7 +412,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .member-note { font-size: 13px; }
 
 .note-muted { color: var(--muted); }
-.note-warn { color: #94601A; }
+.note-warn { color: var(--amber); }
 .note-danger { color: var(--unpaid); }
 
 .member-amount { font-weight: 600; font-size: 14px; white-space: nowrap; }
@@ -384,7 +424,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: none;
   border-radius: var(--radius-btn);
   background: var(--primary);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   cursor: pointer;
 }
@@ -471,7 +511,8 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: 1px solid var(--line);
   border-radius: var(--radius-btn);
   padding: 10px 14px;
-  background: var(--bg);
+  background: var(--input-bg);
+  color: var(--ink);
   outline: none;
 }
 
@@ -485,7 +526,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: none;
   border-radius: var(--radius-btn);
   background: var(--primary);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   cursor: pointer;
 }
@@ -702,7 +743,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: none;
   border-radius: var(--radius-main-btn);
   background: var(--primary);
-  color: #fff;
+  color: var(--on-accent);
   box-shadow: var(--shadow-btn);
   display: flex;
   align-items: center;
@@ -735,7 +776,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: none;
   border-radius: 999px;
   background: var(--primary);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   font-size: 14px;
   cursor: pointer;
@@ -788,7 +829,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: none;
   border-radius: var(--radius-btn);
   background: var(--primary);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   font-size: 14px;
   cursor: pointer;
@@ -807,7 +848,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 }
 
 .offline-banner {
-  background: #FBF3E2;
+  background: var(--offline-bg);
   color: var(--amber);
   font-size: 14px;
   font-weight: 600;
@@ -862,7 +903,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   transform: translateX(-50%);
   max-width: calc(100vw - 40px);
   background: var(--ink);
-  color: #fff;
+  color: var(--on-ink);
   padding: 10px 18px;
   border-radius: 999px;
   font-size: 14px;
@@ -915,6 +956,25 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .settings-section-title { margin: 0 0 14px; font-size: 20px; }
 
+.theme-options { display: flex; gap: 10px; flex-wrap: wrap; }
+
+.theme-pill {
+  min-height: 44px;
+  padding: 0 18px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  font-weight: 600;
+  font-size: 15px;
+  cursor: pointer;
+}
+
+.theme-pill.active {
+  background: var(--primary);
+  color: var(--on-accent);
+}
+
 .settings-gate { display: flex; flex-direction: column; gap: 14px; text-align: center; }
 .settings-gate-text { margin: 0; font-size: 17px; font-weight: 600; }
 .settings-gate-btn { width: 100%; min-height: 48px; border-radius: 999px; }
@@ -937,7 +997,8 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 10px 18px;
-  background: var(--bg);
+  background: var(--input-bg);
+  color: var(--ink);
   outline: none;
 }
 
@@ -966,7 +1027,8 @@ select.settings-input { cursor: pointer; }
   border: 1px solid var(--line);
   border-radius: 999px;
   padding: 8px 14px;
-  background: var(--bg);
+  background: var(--input-bg);
+  color: var(--ink);
   outline: none;
 }
 .member-name-input:focus { border-color: var(--primary); }
@@ -1036,7 +1098,7 @@ select.settings-input { cursor: pointer; }
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(31, 41, 51, .45);
+  background: rgba(0,0,0,.55);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1070,11 +1132,11 @@ select.settings-input { cursor: pointer; }
   padding: 0 22px;
   border: none;
   background: var(--unpaid);
-  color: #fff;
+  color: var(--on-accent);
   font-weight: 600;
   cursor: pointer;
 }
-.danger-btn:active { background: #9c3f28; }
+.danger-btn:active { background: var(--danger-active); }
 .danger-btn:disabled { opacity: .6; cursor: wait; }
 
 /* ---------- Desktop fluid layout (option B) ----------

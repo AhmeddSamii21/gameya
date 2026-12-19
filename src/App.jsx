@@ -34,6 +34,7 @@ import {
 import { arabicCount } from "./arabic";
 import { dueInfo } from "./due";
 import { buildReminderText } from "./remind";
+import { useTheme } from "./theme";
 import {
   Header,
   StampCircle,
@@ -92,6 +93,37 @@ async function shareOrCopy(url, toastText, showToast) {
   } catch {
     showToast(WRITE_ERROR);
   }
+}
+
+const THEME_OPTIONS = [
+  { value: "light", label: "فاتح" },
+  { value: "dark", label: "ليلي" },
+  { value: "system", label: "حسب الجهاز" },
+];
+
+function ThemeSettingsSection({ themePreference, onThemePreferenceChange }) {
+  return (
+    <section className="card settings-card">
+      <h3 className="settings-section-title">المظهر</h3>
+      <div className="theme-options" role="group" aria-label="المظهر">
+        {THEME_OPTIONS.map((option) => {
+          const active = themePreference === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              className={"theme-pill" + (active ? " active" : "")}
+              aria-pressed={active}
+              aria-label={`المظهر ${option.label}`}
+              onClick={() => onThemePreferenceChange(option.value)}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </section>
+  );
 }
 
 function OfflineBanner({ online, fromCache }) {
@@ -1028,6 +1060,8 @@ function Settings({
   onSetPaid,
   onAdvanceMonth,
   onResetLedger,
+  themePreference,
+  onThemePreferenceChange,
 }) {
   const navigate = useNavigate();
   const location = useLocation();
@@ -1053,6 +1087,10 @@ function Settings({
           <div className="spinner" aria-hidden="true" />
           <p className="loading-text">بنجهز الدفتر...</p>
         </div>
+        <ThemeSettingsSection
+          themePreference={themePreference}
+          onThemePreferenceChange={onThemePreferenceChange}
+        />
       </div>
     );
   }
@@ -1063,6 +1101,10 @@ function Settings({
         <Header state={state} {...headerProps} />
         <OfflineBanner online={online} fromCache={fromCache} />
         <h2 className="settings-title">إعدادات المدير</h2>
+        <ThemeSettingsSection
+          themePreference={themePreference}
+          onThemePreferenceChange={onThemePreferenceChange}
+        />
         <section className="card settings-gate">
           <p className="settings-gate-text">الصفحة دي للمدير بس</p>
           <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
@@ -1131,6 +1173,11 @@ function Settings({
       <Header state={state} {...headerProps} />
       <OfflineBanner online={online} fromCache={fromCache} />
       <h2 className="settings-title">إعدادات المدير</h2>
+
+      <ThemeSettingsSection
+        themePreference={themePreference}
+        onThemePreferenceChange={onThemePreferenceChange}
+      />
 
       <div className="settings-grid">
         <section className="card settings-card settings-area-data">
@@ -1307,6 +1354,7 @@ function Settings({
 // ---------- App root ----------
 
 export default function App() {
+  const theme = useTheme();
   const [cachedLedger] = useState(() => loadCachedLedger());
   const [state, setState] = useState(() =>
     cachedLedger ? { ...cachedLedger, needsSetup: false } : null,
@@ -1566,6 +1614,8 @@ export default function App() {
     onSignIn: handleSignIn,
     onSignOut: handleSignOut,
     onShareRoot: handleShareRoot,
+    effectiveTheme: theme.effectiveTheme,
+    onToggleTheme: theme.toggleTheme,
   };
 
   let content;
@@ -1649,6 +1699,8 @@ export default function App() {
                 onSetPaid={handleSetPaid}
                 onAdvanceMonth={handleAdvanceMonth}
                 onResetLedger={handleResetLedger}
+                themePreference={theme.preference}
+                onThemePreferenceChange={theme.setPreference}
               />
             }
           />

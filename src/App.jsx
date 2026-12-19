@@ -30,6 +30,7 @@ import {
   MANAGER_EMAIL,
 } from "./data/store";
 import { arabicCount } from "./arabic";
+import { dueInfo } from "./due";
 import {
   Header,
   StampCircle,
@@ -99,7 +100,8 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
   const unpaidMembers = state.members.filter((m) => !isPaid(state, m.id, month));
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
-  
+  const info = dueInfo(state);
+
   // Count-up animations
   const paidCount = useCountUp(paidMembers.length);
   const totalAmount = useCountUp(state.members.length * amount);
@@ -153,6 +155,8 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
             <div className="progress-fill" 
                  style={{ width: `${(paidCount / state.members.length) * 100}%` }} />
           </div>
+
+          {info && <p className="small-muted">{info.label}</p>}
         </section>
 
         <div className="home-col">
@@ -172,6 +176,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
                   amountLabel={`${formatMoney(amount)} ج`}
                   onPay={onPay}
                   canEdit={canEdit}
+                  info={info}
                 />
               ))
             )}
@@ -321,22 +326,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
   const location = useLocation();
   const wanted = params.get("m");
   const member = wanted ? state.members.find((m) => m.id === wanted) : null;
-  const month = state.currentMonth;
-  const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
   const total = state.members.length * state.monthlyAmount;
-  const paidThisMonth = isPaid(state, member.id, month);
-  const turnText =
-    myTurn > month
-      ? `فاضل ${arabicCount(myTurn - month, { one: "شهر", two: "شهرين", few: "شهور", many: "شهر" })}`
-      : myTurn === month
-        ? "دورك الشهر ده"
-        : "استلمت خلاص";
-  const updated = new Date(state.lastUpdated).toLocaleString("ar-EG-u-nu-latn", {
-    day: "numeric",
-    month: "long",
-    hour: "numeric",
-    minute: "2-digit",
-  });
   const receiveAmount = useCountUp(total);
 
   if (!member) {
@@ -356,6 +346,23 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
       </div>
     );
   }
+
+  const month = state.currentMonth;
+  const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
+  const paidThisMonth = isPaid(state, member.id, month);
+  const info = dueInfo(state);
+  const turnText =
+    myTurn > month
+      ? `فاضل ${arabicCount(myTurn - month, { one: "شهر", two: "شهرين", few: "شهور", many: "شهر" })}`
+      : myTurn === month
+        ? "دورك الشهر ده"
+        : "استلمت خلاص";
+  const updated = new Date(state.lastUpdated).toLocaleString("ar-EG-u-nu-latn", {
+    day: "numeric",
+    month: "long",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 
   return (
     <div className="page page-view page-enter" key={location.pathname}>
@@ -395,6 +402,11 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
             <StampCircle big="لسه" tone="unpaid" className="stamp-sm" />
           )}
         </div>
+        {!paidThisMonth && info && (
+          <p className={`small-muted note-${info.tone}`} style={{ marginTop: 8 }}>
+            {info.text}
+          </p>
+        )}
       </section>
 
       <section className="card roles-card">
@@ -483,6 +495,16 @@ function SettingsDataForm({ state, onSave }) {
   const [monthLabel, setMonthLabel] = useState(
     state.currentMonthLabel || ARABIC_MONTHS[0],
   );
+  const [dueMode, setDueMode] = useState(
+    ["none", "fixed", "date"].includes(state.dueMode) ? state.dueMode : "none",
+  );
+  const [dueDay, setDueDay] = useState(() => {
+    const day = Number(state.dueDay);
+    return Number.isInteger(day) && day >= 1 && day <= 31 ? String(day) : "1";
+  });
+  const [dueDate, setDueDate] = useState(
+    typeof state.dueDate === "string" ? state.dueDate : "",
+  );
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -493,6 +515,9 @@ function SettingsDataForm({ state, onSave }) {
     state.monthlyAmount ?? "",
     state.currentMonth ?? "",
     state.currentMonthLabel || "",
+    state.dueMode || "",
+    state.dueDay ?? "",
+    state.dueDate || "",
   ].join("|");
   const [prevSnapshot, setPrevSnapshot] = useState(ledgerSnapshot);
   if (ledgerSnapshot !== prevSnapshot) {
@@ -502,6 +527,18 @@ function SettingsDataForm({ state, onSave }) {
       setAmount(String(state.monthlyAmount ?? ""));
       setMonthNum(String(state.currentMonth ?? ""));
       setMonthLabel(state.currentMonthLabel || ARABIC_MONTHS[0]);
+      setDueMode(
+        ["none", "fixed", "date"].includes(state.dueMode)
+          ? state.dueMode
+          : "none",
+      );
+      setDueDay(() => {
+        const day = Number(state.dueDay);
+        return Number.isInteger(day) && day >= 1 && day <= 31
+          ? String(day)
+          : "1";
+      });
+      setDueDate(typeof state.dueDate === "string" ? state.dueDate : "");
     }
   }
 
@@ -530,6 +567,28 @@ function SettingsDataForm({ state, onSave }) {
     if (!ARABIC_MONTHS.includes(monthLabel)) {
       nextErrors.monthLabel = "اختار اسم الشهر من القايمة";
     }
+    let dueDayValue = null;
+    let dueDateValue = null;
+    if (dueMode === "fixed") {
+      dueDayValue = Number(dueDay);
+      if (!Number.isInteger(dueDayValue) || dueDayValue < 1 || dueDayValue > 31) {
+        nextErrors.dueDay = "يوم الاستحقاق لازم يكون من 1 لـ 31";
+      }
+    } else if (dueMode === "date") {
+      dueDateValue = dueDate;
+      let validDueDate = false;
+      if (typeof dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+        const [y, m, d] = dueDate.split("-").map(Number);
+        const parsed = new Date(y, m - 1, d);
+        validDueDate =
+          parsed.getFullYear() === y &&
+          parsed.getMonth() === m - 1 &&
+          parsed.getDate() === d;
+      }
+      if (!validDueDate) {
+        nextErrors.dueDate = "اختار تاريخ الاستحقاق";
+      }
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -539,6 +598,9 @@ function SettingsDataForm({ state, onSave }) {
       monthlyAmount: amountValue,
       currentMonth: monthValue,
       currentMonthLabel: monthLabel,
+      dueMode,
+      dueDay: dueMode === "fixed" ? dueDayValue : null,
+      dueDate: dueMode === "date" ? dueDateValue : null,
     });
     setSaving(false);
     if (ok) setDirty(false);
@@ -631,6 +693,70 @@ function SettingsDataForm({ state, onSave }) {
           <p className="field-error" id="settings-month-label-error">{errors.monthLabel}</p>
         )}
       </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-due-mode">ميعاد الاستحقاق</label>
+        <select
+          id="settings-due-mode"
+          className="settings-input"
+          value={dueMode}
+          onChange={(e) => {
+            markDirty();
+            setDueMode(e.target.value);
+          }}
+        >
+          <option value="none">بدون تاريخ</option>
+          <option value="fixed">يوم ثابت كل شهر</option>
+          <option value="date">تاريخ محدد للشهر ده</option>
+        </select>
+      </div>
+
+      {dueMode === "fixed" && (
+        <div className="settings-field">
+          <label htmlFor="settings-due-day">يوم ثابت كل شهر</label>
+          <select
+            id="settings-due-day"
+            className="settings-input"
+            value={dueDay}
+            aria-invalid={Boolean(errors.dueDay)}
+            aria-describedby={errors.dueDay ? "settings-due-day-error" : undefined}
+            onChange={(e) => {
+              markDirty();
+              setDueDay(e.target.value);
+            }}
+          >
+            {Array.from({ length: 31 }, (_, i) => i + 1).map((day) => (
+              <option key={day} value={day}>
+                يوم {day}
+              </option>
+            ))}
+          </select>
+          {errors.dueDay && (
+            <p className="field-error" id="settings-due-day-error">{errors.dueDay}</p>
+          )}
+        </div>
+      )}
+
+      {dueMode === "date" && (
+        <div className="settings-field">
+          <label htmlFor="settings-due-date">تاريخ محدد للشهر ده</label>
+          <input
+            id="settings-due-date"
+            className="settings-input"
+            type="date"
+            value={dueDate}
+            aria-invalid={Boolean(errors.dueDate)}
+            aria-describedby={errors.dueDate ? "settings-due-date-error" : undefined}
+            onChange={(e) => {
+              markDirty();
+              setDueDate(e.target.value);
+            }}
+          />
+          {errors.dueDate && (
+            <p className="field-error" id="settings-due-date-error">{errors.dueDate}</p>
+          )}
+        </div>
+      )}
 
       <button type="submit" className="primary-btn settings-save-btn" disabled={saving}>
         حفظ البيانات

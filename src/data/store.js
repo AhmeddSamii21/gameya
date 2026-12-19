@@ -51,6 +51,9 @@ function seedState() {
     monthlyAmount: 2000,
     currentMonth: 4,
     currentMonthLabel: "ديسمبر",
+    dueMode: "none",
+    dueDay: null,
+    dueDate: null,
     lastUpdated: Date.now(),
     members: [
       { id: "m1", name: "محمد علي" },
@@ -164,12 +167,46 @@ export async function updateSettings({
   monthlyAmount,
   currentMonth,
   currentMonthLabel,
+  dueMode,
+  dueDay,
+  dueDate,
 }) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
   const month = Number(currentMonth);
   if (!cleanName) throw new Error("اسم الدفتر ناقص");
   if (!Number.isFinite(amount) || amount < 1) throw new Error("المبلغ غير صالح");
+  const cleanDueMode = dueMode === undefined ? "none" : dueMode;
+  if (
+    cleanDueMode !== "none" &&
+    cleanDueMode !== "fixed" &&
+    cleanDueMode !== "date"
+  ) {
+    throw new Error("ميعاد الاستحقاق غير صالح");
+  }
+  let cleanDueDay = null;
+  let cleanDueDate = null;
+  if (cleanDueMode === "fixed") {
+    const day = Number(dueDay);
+    if (!Number.isInteger(day) || day < 1 || day > 31) {
+      throw new Error("يوم الاستحقاق لازم يكون من 1 لـ 31");
+    }
+    cleanDueDay = day;
+  } else if (cleanDueMode === "date") {
+    if (typeof dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) {
+      throw new Error("اختار تاريخ الاستحقاق");
+    }
+    const [year, monthIdx, day] = dueDate.split("-").map(Number);
+    const parsed = new Date(year, monthIdx - 1, day);
+    if (
+      parsed.getFullYear() !== year ||
+      parsed.getMonth() !== monthIdx - 1 ||
+      parsed.getDate() !== day
+    ) {
+      throw new Error("اختار تاريخ الاستحقاق");
+    }
+    cleanDueDate = dueDate;
+  }
   if (
     !Number.isInteger(month) ||
     month < 1 ||
@@ -193,6 +230,9 @@ export async function updateSettings({
       monthlyAmount: amount,
       currentMonth: month,
       currentMonthLabel,
+      dueMode: cleanDueMode,
+      dueDay: cleanDueDay,
+      dueDate: cleanDueDate,
     };
   });
 }
@@ -283,6 +323,7 @@ export async function setPaid(id, paid) {
 }
 
 export async function advanceMonth() {
+  let result;
   await mutateLedger((state) => {
     if (state.currentMonth >= state.members.length) {
       throw new Error("دي آخر شهر في الجمعية");
@@ -290,13 +331,20 @@ export async function advanceMonth() {
     const nextMonth = state.currentMonth + 1;
     const nextLabel = getNextMonthLabel(state.currentMonthLabel);
     clearStatusNotes(state.members);
+    result = {
+      currentMonth: state.currentMonth + 1,
+      currentMonthLabel: getNextMonthLabel(state.currentMonthLabel),
+    };
     return {
       currentMonth: nextMonth,
       currentMonthLabel: nextLabel,
       members: state.members,
+      dueMode: state.dueMode ?? "none",
+      dueDay: state.dueDay ?? null,
+      dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
     };
   });
-  return { currentMonth: state.currentMonth + 1, currentMonthLabel: getNextMonthLabel(state.currentMonthLabel) };
+  return result;
 }
 
 export async function resetLedger(startLabel) {
@@ -310,6 +358,9 @@ export async function resetLedger(startLabel) {
       currentMonthLabel: startLabel,
       members: state.members,
       payments: {},
+      dueMode: state.dueMode ?? "none",
+      dueDay: state.dueDay ?? null,
+      dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
     };
   });
   return { currentMonth: 1, currentMonthLabel: startLabel };

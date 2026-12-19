@@ -370,6 +370,10 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .member-note { font-size: 13px; }
 
+.note-muted { color: var(--muted); }
+.note-warn { color: #94601A; }
+.note-danger { color: var(--unpaid); }
+
 .member-amount { font-weight: 600; font-size: 14px; white-space: nowrap; }
 
 .pay-btn {

@@ -187,11 +187,11 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info }) {
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const note = "لسه ما دفعش";
-  const tone = "muted";
+  const note = info?.text ?? "لسه ما دفعش";
+  const tone = info?.tone ?? "muted";
   
   const handlePay = async () => {
     if (busy || leaving) return;
@@ -211,7 +211,7 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
     <div className={`member-row ${leaving ? "row-leaving" : ""}`}>
       <div className="member-info">
         <span className="member-name">{member.name}</span>
-        <span className={`member-note tone-${tone}`}>{note}</span>
+        <span className={`member-note note-${tone}`}>{note}</span>
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (

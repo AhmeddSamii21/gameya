@@ -73,10 +73,40 @@ function seedState() {
   };
 }
 
+const LAST_LEDGER_KEY = "gameya-last-ledger";
+
+function cacheLedger(ledger) {
+  try {
+    localStorage.setItem(LAST_LEDGER_KEY, JSON.stringify(ledger));
+  } catch {
+    // Storage failure must never break the app.
+  }
+}
+
+// Last real ledger snapshot from localStorage, or null when missing/invalid.
+export function loadCachedLedger() {
+  try {
+    const raw = localStorage.getItem(LAST_LEDGER_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (
+      !parsed ||
+      !Array.isArray(parsed.members) ||
+      typeof parsed.currentMonth !== "number"
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 // Listen to the ledger document. Calls onData(state) on every change and
 // returns the unsubscribe function. If the document does not exist yet,
 // onData receives the seed state with needsSetup: true (demo data) and
-// nothing is written — visitors never create the document.
+// nothing is written — visitors never create the document. Every real
+// snapshot is also cached locally for offline viewing.
 export function subscribeLedger(onData, onError) {
   return onSnapshot(
     ledgerRef,
@@ -84,7 +114,9 @@ export function subscribeLedger(onData, onError) {
       if (!snap.exists()) {
         onData({ ...seedState(), needsSetup: true });
       } else {
-        onData({ ...snap.data(), needsSetup: false });
+        const data = snap.data();
+        cacheLedger(data);
+        onData({ ...data, needsSetup: false });
       }
     },
     (error) => {

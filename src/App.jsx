@@ -24,6 +24,7 @@ import {
   getNextMonthLabel,
   isPaid,
   formatMoney,
+  loadCachedLedger,
   subscribeAuth,
   signInManager,
   signOutManager,
@@ -93,9 +94,18 @@ async function shareOrCopy(url, toastText, showToast) {
   }
 }
 
+function OfflineBanner({ online, fromCache }) {
+  if (online && !fromCache) return null;
+  return (
+    <div className="offline-banner" role="status">
+      {!online ? "أنت أوفلاين — دي آخر نسخة من الدفتر" : "بنحدّث الدفتر.."}
+    </div>
+  );
+}
+
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
+function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCache }) {
   const location = useLocation();
   const month = state.currentMonth;
   const paidMembers = state.members.filter((m) => isPaid(state, m.id, month));
@@ -113,6 +123,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
   return (
     <div className="page page-home page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
+      <OfflineBanner online={online} fromCache={fromCache} />
 
       <div className="home-grid">
         <section className="card">
@@ -198,7 +209,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
 
 // ---------- Members: "/members" ----------
 
-function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
+function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const location = useLocation();
@@ -219,6 +230,7 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
+      <OfflineBanner online={online} fromCache={fromCache} />
 
       <div className="chips">
         <span className="chip chip-paid">{paidCount} دفعوا</span>
@@ -300,7 +312,7 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, headerProps, onSetPaidForMonth }) {
+function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, fromCache }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
@@ -335,6 +347,7 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth }) {
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
+      <OfflineBanner online={online} fromCache={fromCache} />
       <section className="card card-list schedule-card">
         {state.members.map((member, index) => (
           <div
@@ -454,7 +467,7 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth }) {
 
 // ---------- Member view: "/view?m=<memberId>" ----------
 
-function MemberView({ state, needsSetup, loadError, onRetry }) {
+function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("m");
@@ -472,6 +485,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
             عرض فقط
           </span>
         </header>
+        <OfflineBanner online={online} fromCache={fromCache} />
         <section className="card slip-card">
           <h2 className="slip-turn">اللينك ده مش شغال</h2>
           <p>اطلب لينكك من المدير</p>
@@ -507,6 +521,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
         </span>
       </header>
 
+      <OfflineBanner online={online} fromCache={fromCache} />
       {loadError && <ErrorBanner onRetry={onRetry} />}
       {needsSetup && <DemoBanner />}
 
@@ -620,7 +635,7 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
 }
 
 // Section 2: ledger basics, saved together with one button.
-function SettingsDataForm({ state, onSave }) {
+function SettingsDataForm({ state, onSave, canEdit }) {
   const ledgerName = state.name || "دفتر جمعية العيلة";
   const [name, setName] = useState(ledgerName);
   const [amount, setAmount] = useState(String(state.monthlyAmount ?? ""));
@@ -681,6 +696,7 @@ function SettingsDataForm({ state, onSave }) {
 
   async function submit(e) {
     e.preventDefault();
+    if (!canEdit) return;
     const nextErrors = {};
     const cleanName = name.trim();
     if (!cleanName) nextErrors.name = "اكتب اسم الدفتر";
@@ -746,6 +762,7 @@ function SettingsDataForm({ state, onSave }) {
         <input
           id="settings-name"
           className="settings-input"
+          disabled={!canEdit}
           type="text"
           value={name}
           aria-invalid={Boolean(errors.name)}
@@ -765,6 +782,7 @@ function SettingsDataForm({ state, onSave }) {
         <input
           id="settings-amount"
           className="settings-input"
+          disabled={!canEdit}
           type="number"
           min="1"
           inputMode="numeric"
@@ -786,6 +804,7 @@ function SettingsDataForm({ state, onSave }) {
         <input
           id="settings-month-num"
           className="settings-input"
+          disabled={!canEdit}
           type="number"
           min="1"
           max={state.members.length}
@@ -808,6 +827,7 @@ function SettingsDataForm({ state, onSave }) {
         <select
           id="settings-month-label"
           className="settings-input"
+          disabled={!canEdit}
           value={monthLabel}
           aria-invalid={Boolean(errors.monthLabel)}
           aria-describedby={errors.monthLabel ? "settings-month-label-error" : undefined}
@@ -832,6 +852,7 @@ function SettingsDataForm({ state, onSave }) {
         <select
           id="settings-due-mode"
           className="settings-input"
+          disabled={!canEdit}
           value={dueMode}
           onChange={(e) => {
             markDirty();
@@ -850,6 +871,7 @@ function SettingsDataForm({ state, onSave }) {
           <select
             id="settings-due-day"
             className="settings-input"
+            disabled={!canEdit}
             value={dueDay}
             aria-invalid={Boolean(errors.dueDay)}
             aria-describedby={errors.dueDay ? "settings-due-day-error" : undefined}
@@ -876,6 +898,7 @@ function SettingsDataForm({ state, onSave }) {
           <input
             id="settings-due-date"
             className="settings-input"
+            disabled={!canEdit}
             type="date"
             value={dueDate}
             aria-invalid={Boolean(errors.dueDate)}
@@ -891,7 +914,7 @@ function SettingsDataForm({ state, onSave }) {
         </div>
       )}
 
-      <button type="submit" className="primary-btn settings-save-btn" disabled={saving}>
+      <button type="submit" className="primary-btn settings-save-btn" disabled={saving || !canEdit}>
         حفظ البيانات
       </button>
     </form>
@@ -899,7 +922,7 @@ function SettingsDataForm({ state, onSave }) {
 }
 
 // Section 3: one editable row per member. Renaming saves on blur/Enter.
-function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest }) {
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, canEdit }) {
   const [value, setValue] = useState(member.name);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -911,6 +934,11 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
   }
 
   async function saveName() {
+    if (!canEdit) {
+      setDirty(false);
+      setValue(member.name);
+      return;
+    }
     const clean = value.trim();
     if (!clean || clean === member.name) {
       setDirty(false);
@@ -925,6 +953,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
   }
 
   async function move(direction) {
+    if (!canEdit) return;
     setBusy(true);
     await onMove(member.id, direction);
     setBusy(false);
@@ -937,7 +966,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         className="member-name-input"
         type="text"
         value={value}
-        disabled={busy}
+        disabled={busy || !canEdit}
         aria-label={`تعديل اسم ${member.name}`}
         onChange={(e) => {
           setDirty(true);
@@ -955,7 +984,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         type="button"
         className="arrow-btn"
         aria-label={`قدّم ${member.name}`}
-        disabled={index === 0 || busy}
+        disabled={index === 0 || busy || !canEdit}
         onClick={() => move("up")}
       >
         <ArrowUpIcon />
@@ -964,7 +993,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         type="button"
         className="arrow-btn"
         aria-label={`أخّر ${member.name}`}
-        disabled={index === count - 1 || busy}
+        disabled={index === count - 1 || busy || !canEdit}
         onClick={() => move("down")}
       >
         <ArrowDownIcon />
@@ -973,7 +1002,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         type="button"
         className="delete-icon-btn"
         aria-label={`حذف ${member.name}`}
-        disabled={count <= 2}
+        disabled={count <= 2 || !canEdit}
         onClick={() => onDeleteRequest(member)}
       >
         <TrashIcon />
@@ -985,6 +1014,9 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
 function Settings({
   state,
   isManager,
+  canEdit,
+  online,
+  fromCache,
   authReady,
   headerProps,
   onSignIn,
@@ -1016,6 +1048,7 @@ function Settings({
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
+        <OfflineBanner online={online} fromCache={fromCache} />
         <div className="loading-wrap" aria-busy="true">
           <div className="spinner" aria-hidden="true" />
           <p className="loading-text">بنجهز الدفتر...</p>
@@ -1028,6 +1061,7 @@ function Settings({
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
+        <OfflineBanner online={online} fromCache={fromCache} />
         <h2 className="settings-title">إعدادات المدير</h2>
         <section className="card settings-gate">
           <p className="settings-gate-text">الصفحة دي للمدير بس</p>
@@ -1043,7 +1077,7 @@ function Settings({
   }
 
   async function togglePaid(member) {
-    if (payBusy.has(member.id)) return;
+    if (!canEdit || payBusy.has(member.id)) return;
     setPayBusy((prev) => new Set(prev).add(member.id));
     await onSetPaid(member.id, !isPaid(state, member.id, month));
     setPayBusy((prev) => {
@@ -1054,7 +1088,7 @@ function Settings({
   }
 
   async function confirmDelete() {
-    if (!memberToDelete || modalBusy) return;
+    if (!memberToDelete || modalBusy || !canEdit) return;
     const target = memberToDelete;
     setModalBusy(true);
     const ok = await onDeleteMember(target.id);
@@ -1064,7 +1098,7 @@ function Settings({
   }
 
   async function confirmAdvance() {
-    if (modalBusy) return;
+    if (modalBusy || !canEdit) return;
     setModalBusy(true);
     const result = await onAdvanceMonth();
     setModalBusy(false);
@@ -1081,7 +1115,7 @@ function Settings({
   }
 
   async function confirmReset() {
-    if (modalBusy) return;
+    if (modalBusy || !canEdit) return;
     setModalBusy(true);
     const ok = await onResetLedger(resetLabel);
     setModalBusy(false);
@@ -1095,12 +1129,13 @@ function Settings({
   return (
     <div className="page page-settings">
       <Header state={state} {...headerProps} />
+      <OfflineBanner online={online} fromCache={fromCache} />
       <h2 className="settings-title">إعدادات المدير</h2>
 
       <div className="settings-grid">
         <section className="card settings-card settings-area-data">
           <h3 className="settings-section-title">بيانات الجمعية</h3>
-          <SettingsDataForm state={state} onSave={onUpdateSettings} />
+          <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} />
         </section>
 
         <section className="card settings-card settings-area-members">
@@ -1115,6 +1150,7 @@ function Settings({
                 onRename={onRenameMember}
                 onMove={onMoveMember}
                 onDeleteRequest={setMemberToDelete}
+                canEdit={canEdit}
               />
             ))}
           </div>
@@ -1134,16 +1170,28 @@ function Settings({
               return (
                 <div key={member.id} className="paid-setting-row">
                   <span className="paid-setting-name">{member.name}</span>
-                  <button
-                    type="button"
-                    className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
-                    aria-pressed={paid}
-                    aria-label={`تبديل حالة دفع ${member.name}`}
-                    disabled={payBusy.has(member.id)}
-                    onClick={() => togglePaid(member)}
-                  >
-                    {paid ? "دفع" : "لسه"}
-                  </button>
+                  {canEdit ? (
+                    <button
+                      type="button"
+                      className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
+                      aria-pressed={paid}
+                      aria-label={`تبديل حالة دفع ${member.name}`}
+                      disabled={payBusy.has(member.id)}
+                      onClick={() => togglePaid(member)}
+                    >
+                      {paid ? "دفع" : "لسه"}
+                    </button>
+                  ) : (
+                    <span
+                      className={
+                        paid
+                          ? "chip chip-paid history-status"
+                          : "chip chip-unpaid history-status"
+                      }
+                    >
+                      {paid ? "دفع" : "لسه"}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -1158,6 +1206,7 @@ function Settings({
             <button
               type="button"
               className="primary-btn settings-action-btn"
+              disabled={!canEdit}
               onClick={() => setShowAdvance(true)}
             >
               إنهاء الشهر والانتقال للشهر اللي بعده
@@ -1170,6 +1219,7 @@ function Settings({
           <button
             type="button"
             className="danger-outline-btn"
+            disabled={!canEdit}
             onClick={openReset}
           >
             تصفير الدفتر وبدء جمعية جديدة
@@ -1238,7 +1288,7 @@ function Settings({
               id="reset-start-label"
               className="settings-input"
               value={resetLabel}
-              disabled={modalBusy}
+              disabled={modalBusy || !canEdit}
               onChange={(e) => setResetLabel(e.target.value)}
             >
               {ARABIC_MONTHS.map((monthName) => (
@@ -1257,7 +1307,12 @@ function Settings({
 // ---------- App root ----------
 
 export default function App() {
-  const [state, setState] = useState(null);
+  const [cachedLedger] = useState(() => loadCachedLedger());
+  const [state, setState] = useState(() =>
+    cachedLedger ? { ...cachedLedger, needsSetup: false } : null,
+  );
+  const [fromCache, setFromCache] = useState(Boolean(cachedLedger));
+  const [online, setOnline] = useState(navigator.onLine);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
   const [retryNonce, setRetryNonce] = useState(0);
@@ -1285,24 +1340,55 @@ export default function App() {
     }
   }, [state]);
 
+  useEffect(() => {
+    function handleOnline() {
+      setOnline(true);
+    }
+    function handleOffline() {
+      setOnline(false);
+    }
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
   // Ledger subscription: the document in Firestore is the source of truth.
   useEffect(() => {
+    function showCachedOrError() {
+      const cached = loadCachedLedger();
+      if (!cached) {
+        setLoadError(true);
+        setLoading(false);
+        return;
+      }
+      setState({ ...cached, needsSetup: false });
+      setFromCache(true);
+      setLoading(false);
+      setLoadError(false);
+    }
     let unsub;
     try {
       unsub = subscribeLedger(
         (data) => {
+          // Never replace a cached real ledger with the demo seed.
+          if (data.needsSetup && loadCachedLedger()) {
+            showCachedOrError();
+            return;
+          }
           setState(data);
+          setFromCache(false);
           setLoading(false);
           setLoadError(false);
         },
         () => {
-          setLoadError(true);
-          setLoading(false);
+          showCachedOrError();
         },
       );
     } catch {
-      setLoadError(true);
-      setLoading(false);
+      showCachedOrError();
     }
     return () => {
       if (unsub) unsub();
@@ -1328,6 +1414,7 @@ export default function App() {
   }, [showToast]);
 
   const isManager = Boolean(user && user.email === MANAGER_EMAIL);
+  const canEdit = isManager && online && !fromCache;
   const authMode = !user ? "out" : isManager ? "manager" : "other";
 
   async function handleSignIn() {
@@ -1353,6 +1440,7 @@ export default function App() {
   }
 
   async function handlePay(id) {
+    if (!canEdit) return false;
     try {
       await markPaid(id);
       return true;
@@ -1363,6 +1451,7 @@ export default function App() {
   }
 
   async function handleAdd(name) {
+    if (!canEdit) return false;
     try {
       await addMember(name);
       return true;
@@ -1373,6 +1462,7 @@ export default function App() {
   }
 
   async function handleUpdateSettings(data) {
+    if (!canEdit) return false;
     try {
       await updateSettings(data);
       showToast("اتحفظت البيانات");
@@ -1384,6 +1474,7 @@ export default function App() {
   }
 
   async function handleRenameMember(id, name) {
+    if (!canEdit) return false;
     try {
       await renameMember(id, name);
       showToast("اتحفظ الاسم");
@@ -1395,6 +1486,7 @@ export default function App() {
   }
 
   async function handleMoveMember(id, direction) {
+    if (!canEdit) return false;
     try {
       await moveMember(id, direction);
       return true;
@@ -1405,6 +1497,7 @@ export default function App() {
   }
 
   async function handleDeleteMember(id) {
+    if (!canEdit) return false;
     try {
       await deleteMember(id);
       return true;
@@ -1415,6 +1508,7 @@ export default function App() {
   }
 
   async function handleSetPaid(id, paid) {
+    if (!canEdit) return false;
     try {
       await setPaid(id, paid);
       return true;
@@ -1425,6 +1519,7 @@ export default function App() {
   }
 
   async function handleSetPaidForMonth(month, memberId, paid) {
+    if (!canEdit) return false;
     try {
       await setPaidForMonth(month, memberId, paid);
       return true;
@@ -1435,6 +1530,7 @@ export default function App() {
   }
 
   async function handleAdvanceMonth() {
+    if (!canEdit) return null;
     try {
       return await advanceMonth();
     } catch {
@@ -1444,6 +1540,7 @@ export default function App() {
   }
 
   async function handleResetLedger(startLabel) {
+    if (!canEdit) return false;
     try {
       await resetLedger(startLabel);
       return true;
@@ -1462,8 +1559,8 @@ export default function App() {
   }
 
   const headerProps = {
-    needsSetup: Boolean(state?.needsSetup),
-    loadError,
+    needsSetup: Boolean(state?.needsSetup) && !fromCache,
+    loadError: loadError && !fromCache,
     onRetry: handleRetry,
     authMode,
     onSignIn: handleSignIn,
@@ -1496,7 +1593,9 @@ export default function App() {
             element={
               <Home
                 state={state}
-                canEdit={isManager}
+                canEdit={canEdit}
+                online={online}
+                fromCache={fromCache}
                 headerProps={headerProps}
                 onPay={handlePay}
                 onShareRoot={handleShareRoot}
@@ -1508,7 +1607,9 @@ export default function App() {
             element={
               <Members
                 state={state}
-                canEdit={isManager}
+                canEdit={canEdit}
+                online={online}
+                fromCache={fromCache}
                 headerProps={headerProps}
                 onAdd={handleAdd}
                 onShareMember={handleShareMember}
@@ -1520,7 +1621,9 @@ export default function App() {
             element={
               <Schedule
                 state={state}
-                canEdit={isManager}
+                canEdit={canEdit}
+                online={online}
+                fromCache={fromCache}
                 headerProps={headerProps}
                 onSetPaidForMonth={handleSetPaidForMonth}
               />
@@ -1532,6 +1635,9 @@ export default function App() {
               <Settings
                 state={state}
                 isManager={isManager}
+                canEdit={canEdit}
+                online={online}
+                fromCache={fromCache}
                 authReady={authReady}
                 headerProps={headerProps}
                 onSignIn={handleSignIn}
@@ -1551,9 +1657,11 @@ export default function App() {
             element={
               <MemberView
                 state={state}
-                needsSetup={Boolean(state.needsSetup)}
-                loadError={loadError}
+                needsSetup={Boolean(state.needsSetup) && !fromCache}
+                loadError={loadError && !fromCache}
                 onRetry={handleRetry}
+                online={online}
+                fromCache={fromCache}
               />
             }
           />
@@ -1562,7 +1670,9 @@ export default function App() {
             element={
               <Home
                 state={state}
-                canEdit={isManager}
+                canEdit={canEdit}
+                online={online}
+                fromCache={fromCache}
                 headerProps={headerProps}
                 onPay={handlePay}
                 onShareRoot={handleShareRoot}

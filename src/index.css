@@ -806,6 +806,17 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   line-height: 1.6;
 }
 
+.offline-banner {
+  background: #FBF3E2;
+  color: var(--amber);
+  font-size: 14px;
+  font-weight: 600;
+  text-align: center;
+  padding: 8px 16px;
+  border-radius: 14px;
+  margin: 0;
+}
+
 .share-row-btn {
   width: 44px;
   height: 44px;
@@ -1147,7 +1158,7 @@ select.settings-input { cursor: pointer; }
   }
 
   .page-view .view-head { grid-column: 1 / -1; }
-  .page-view .demo-banner, .page-view .error-banner { grid-column: 1 / -1; }
+  .page-view .demo-banner, .page-view .error-banner, .page-view .offline-banner { grid-column: 1 / -1; }
   .page-view .slip-card { grid-column: 1; min-width: 0; }
   .page-view .roles-card { grid-column: 2; min-width: 0; }
   .page-view .updated-text { grid-column: 1 / -1; width: 100%; }

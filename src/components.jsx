@@ -1,5 +1,5 @@
 import { NavLink } from "react-router-dom";
-import { useState } from "react";
+import { useState, useEffect, useRef } from "react";
 import { arabicCount } from "./arabic";
 
 // --- Small inline SVG icons (stroke 1.8, round caps) ---
@@ -189,32 +189,45 @@ export function LeaderRow({ label, value, tone }) {
 
 export function MemberRow({ member, amountLabel, onPay, canEdit = false }) {
   const [busy, setBusy] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   const note = "لسه ما دفعش";
   const tone = "muted";
+  
+  const handlePay = async () => {
+    if (busy || leaving) return;
+    setBusy(true);
+    try {
+      const success = await onPay(member.id);
+      if (success) {
+        setLeaving(true);
+        setTimeout(() => setLeaving(false), 650);
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <div className="member-row">
+    <div className={`member-row ${leaving ? "row-leaving" : ""}`}>
       <div className="member-info">
         <span className="member-name">{member.name}</span>
         <span className={`member-note tone-${tone}`}>{note}</span>
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (
-        <button
-          type="button"
-          className="pay-btn"
-          onClick={async () => {
-            if (busy) return;
-            setBusy(true);
-            try {
-              await onPay(member.id);
-            } finally {
-              setBusy(false);
-            }
-          }}
-          disabled={busy}
-        >
-          {busy ? "جاري" : "سجّل"}
-        </button>
+        <>
+          <button
+            type="button"
+            className="pay-btn"
+            onClick={handlePay}
+            disabled={busy || leaving}
+          >
+            {busy ? "جاري" : "سجّل"}
+          </button>
+          {leaving && (
+            <span className="payment-stamp">تم الدفع ✓</span>
+          )}
+        </>
       )}
     </div>
   );
@@ -229,4 +242,48 @@ export function BottomButton({ label, icon, onClick, type = "button" }) {
       <span>{label}</span>
     </button>
   );
+}
+
+// --- Count-up number animation hook ---
+
+export function useCountUp(target, duration = 700) {
+  const [current, setCurrent] = useState(0);
+  const requestRef = useRef();
+  const startTimeRef = useRef();
+  const previousValueRef = useRef(0);
+
+  useEffect(() => {
+    // Check for reduced motion preference
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setCurrent(target);
+      return;
+    }
+
+    const animate = (timestamp) => {
+      if (!startTimeRef.current) startTimeRef.current = timestamp;
+      const elapsed = timestamp - startTimeRef.current;
+      const progress = Math.min(elapsed / duration, 1);
+      
+      // EaseOutCubic: 1 - (1-t)^3
+      const easedProgress = 1 - Math.pow(1 - progress, 3);
+      const newValue = Math.round(previousValueRef.current + (target - previousValueRef.current) * easedProgress);
+      
+      setCurrent(newValue);
+      
+      if (progress < 1) {
+        requestRef.current = requestAnimationFrame(animate);
+      }
+    };
+
+    requestRef.current = requestAnimationFrame(animate);
+    previousValueRef.current = current;
+
+    return () => {
+      if (requestRef.current) {
+        cancelAnimationFrame(requestRef.current);
+      }
+    };
+  }, [target, duration]);
+
+  return current;
 }

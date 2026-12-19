@@ -6,6 +6,7 @@ import {
   Link,
   useNavigate,
   useSearchParams,
+  useLocation,
 } from "react-router-dom";
 import {
   subscribeLedger,
@@ -42,6 +43,7 @@ import {
   ArrowDownIcon,
   ErrorBanner,
   DemoBanner,
+  useCountUp,
 } from "./components";
 
 const WRITE_ERROR = "حصلت مشكلة، المحاولة ما اتحفظتش";
@@ -91,14 +93,21 @@ async function shareOrCopy(url, toastText, showToast) {
 // ---------- Home: "/" ----------
 
 function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
+  const location = useLocation();
   const month = state.currentMonth;
   const paidMembers = state.members.filter((m) => isPaid(state, m.id, month));
   const unpaidMembers = state.members.filter((m) => !isPaid(state, m.id, month));
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
+  
+  // Count-up animations
+  const paidCount = useCountUp(paidMembers.length);
+  const totalAmount = useCountUp(state.members.length * amount);
+  const collectedAmount = useCountUp(paidMembers.length * amount);
+  const remainingAmount = useCountUp(unpaidMembers.length * amount);
 
   return (
-    <div className="page page-home">
+    <div className="page page-home page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
 
       <div className="home-grid">
@@ -112,7 +121,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
               <h2 className="receiver-name">{receiver ? receiver.name : "—"}</h2>
             </div>
             <StampCircle
-              big={`${paidMembers.length}/${state.members.length}`}
+              big={`${paidCount}/${state.members.length}`}
               small="دفعوا"
               tone="paid"
             />
@@ -122,18 +131,28 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
 
           <LeaderRow
             label="المبلغ المستحق"
-            value={`${formatMoney(state.members.length * amount)} ج`}
+            value={`${formatMoney(totalAmount)} ج`}
           />
           <LeaderRow
             label="اتجمع"
             tone="paid"
-            value={`${formatMoney(paidMembers.length * amount)} ج`}
+            value={`${formatMoney(collectedAmount)} ج`}
           />
           <LeaderRow
             label="باقي"
             tone="unpaid"
-            value={`${formatMoney(unpaidMembers.length * amount)} ج`}
+            value={`${formatMoney(remainingAmount)} ج`}
           />
+          
+          {/* Progress bar */}
+          <div className="progress-track" role="progressbar" 
+               aria-valuenow={paidCount} 
+               aria-valuemin={0} 
+               aria-valuemax={state.members.length}
+               aria-label="نسبة اللي دفعوا">
+            <div className="progress-fill" 
+                 style={{ width: `${(paidCount / state.members.length) * 100}%` }} />
+          </div>
         </section>
 
         <div className="home-col">
@@ -174,6 +193,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
 function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const location = useLocation();
   const month = state.currentMonth;
   const paidCount = state.members.filter((m) => isPaid(state, m.id, month)).length;
   const unpaidCount = state.members.length - paidCount;
@@ -189,7 +209,7 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
   }
 
   return (
-    <div className="page">
+    <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
 
       <div className="chips">
@@ -273,8 +293,10 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
 // ---------- Schedule: "/schedule" ----------
 
 function Schedule({ state, headerProps }) {
+  const location = useLocation();
+  
   return (
-    <div className="page">
+    <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
       <section className="card card-list schedule-card">
         {state.members.map((member, index) => (
@@ -296,27 +318,9 @@ function Schedule({ state, headerProps }) {
 
 function MemberView({ state, needsSetup, loadError, onRetry }) {
   const [params] = useSearchParams();
+  const location = useLocation();
   const wanted = params.get("m");
   const member = wanted ? state.members.find((m) => m.id === wanted) : null;
-
-  if (!member) {
-    return (
-      <div className="page page-view">
-        <header className="view-head">
-          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
-          <span className="view-badge">
-            <EyeIcon />
-            عرض فقط
-          </span>
-        </header>
-        <section className="card slip-card">
-          <h2 className="slip-turn">اللينك ده مش شغال</h2>
-          <p>اطلب لينكك من المدير</p>
-        </section>
-      </div>
-    );
-  }
-
   const month = state.currentMonth;
   const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
   const total = state.members.length * state.monthlyAmount;
@@ -333,9 +337,28 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
     hour: "numeric",
     minute: "2-digit",
   });
+  const receiveAmount = useCountUp(total);
+
+  if (!member) {
+    return (
+      <div className="page page-view page-enter" key={location.pathname}>
+        <header className="view-head">
+          <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
+          <span className="view-badge">
+            <EyeIcon />
+            عرض فقط
+          </span>
+        </header>
+        <section className="card slip-card">
+          <h2 className="slip-turn">اللينك ده مش شغال</h2>
+          <p>اطلب لينكك من المدير</p>
+        </section>
+      </div>
+    );
+  }
 
   return (
-    <div className="page page-view">
+    <div className="page page-view page-enter" key={location.pathname}>
       <header className="view-head">
         <h1 className="app-title">{state.name || "دفتر جمعية العيلة"}</h1>
         <span className="view-badge">
@@ -352,7 +375,7 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
         <h2 className="slip-turn">دورك: شهر {myTurn}</h2>
         <p className="slip-left">{turnText}</p>
 
-        <LeaderRow label="هتستلم" value={`${formatMoney(total)} ج`} />
+        <LeaderRow label="هتستلم" value={`${formatMoney(receiveAmount)} ج`} />
 
         <div className="slip-divider" aria-hidden="true">
           <span className="notch notch-start" />
@@ -364,7 +387,10 @@ function MemberView({ state, needsSetup, loadError, onRetry }) {
             قسط الشهر ده {formatMoney(state.monthlyAmount)} ج
           </p>
           {paidThisMonth ? (
-            <StampCircle big="تم الدفع" tone="paid" className="stamp-sm" />
+            <>
+              <StampCircle big="تم الدفع" tone="paid" className="stamp-sm" />
+              <span className="member-stamp">تم الدفع ✓</span>
+            </>
           ) : (
             <StampCircle big="لسه" tone="unpaid" className="stamp-sm" />
           )}
@@ -713,6 +739,7 @@ function Settings({
   onResetLedger,
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [memberToDelete, setMemberToDelete] = useState(null);
   const [showAdvance, setShowAdvance] = useState(false);
   const [showReset, setShowReset] = useState(false);
@@ -728,7 +755,7 @@ function Settings({
 
   if (!authReady) {
     return (
-      <div className="page page-settings">
+      <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
         <div className="loading-wrap" aria-busy="true">
           <div className="spinner" aria-hidden="true" />
@@ -740,7 +767,7 @@ function Settings({
 
   if (!isManager) {
     return (
-      <div className="page page-settings">
+      <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
         <h2 className="settings-title">إعدادات المدير</h2>
         <section className="card settings-gate">
@@ -1178,7 +1205,7 @@ export default function App() {
   let content;
   if (!state) {
     content = (
-      <div className="page">
+      <div className="page page-enter" key="loading">
         {loadError ? (
           <div className="loading-wrap">
             <ErrorBanner onRetry={handleRetry} />

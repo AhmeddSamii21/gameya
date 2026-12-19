@@ -322,6 +322,30 @@ export async function setPaid(id, paid) {
   });
 }
 
+// Toggle a member's payment for a past month (used by the history section
+// on the schedule screen, where the manager backfills old months).
+export async function setPaidForMonth(month, memberId, paid) {
+  await mutateLedger((state) => {
+    if (
+      !Number.isInteger(month) ||
+      month < 1 ||
+      month >= state.currentMonth
+    ) {
+      throw new Error("رقم الشهر غير صالح");
+    }
+    const member = state.members.find((m) => m.id === memberId);
+    if (!member) throw new Error("العضو مش موجود");
+    if (!state.payments) state.payments = {};
+    if (!state.payments[month]) state.payments[month] = {};
+    if (paid) {
+      state.payments[month][memberId] = true;
+    } else {
+      delete state.payments[month][memberId];
+    }
+    return { payments: state.payments };
+  });
+}
+
 export async function advanceMonth() {
   let result;
   await mutateLedger((state) => {

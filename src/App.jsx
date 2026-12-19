@@ -17,6 +17,7 @@ import {
   moveMember,
   deleteMember,
   setPaid,
+  setPaidForMonth,
   advanceMonth,
   resetLedger,
   ARABIC_MONTHS,
@@ -299,9 +300,38 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember }) {
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, headerProps }) {
+function Schedule({ state, canEdit, headerProps, onSetPaidForMonth }) {
   const location = useLocation();
-  
+  const [openMonth, setOpenMonth] = useState(null);
+  const [busyKey, setBusyKey] = useState(null);
+
+  function pastMonthLabel(month) {
+    const currentIndex = ARABIC_MONTHS.indexOf(state.currentMonthLabel);
+    const pastIndex =
+      (((currentIndex - (state.currentMonth - month)) % 12) + 12) % 12;
+    return ARABIC_MONTHS[pastIndex];
+  }
+
+  async function toggleHistoryPaid(month, member) {
+    const key = `${month}:${member.id}`;
+    if (busyKey === key) return;
+    setBusyKey(key);
+    try {
+      await onSetPaidForMonth(
+        month,
+        member.id,
+        !isPaid(state, member.id, month),
+      );
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  const pastMonths = Array.from(
+    { length: Math.max(0, state.currentMonth - 1) },
+    (_, i) => state.currentMonth - 1 - i,
+  );
+
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
@@ -316,6 +346,107 @@ function Schedule({ state, headerProps }) {
             <span className="schedule-name">{member.name}</span>
           </div>
         ))}
+      </section>
+
+      <section className="history-section">
+        <h2 className="section-title history-section-title">
+          سجل الشهور اللي فاتت
+        </h2>
+        {state.currentMonth <= 1 ? (
+          <p className="small-muted history-empty">لسه مفيش شهور فاتت</p>
+        ) : (
+          pastMonths.map((month) => {
+            const open = openMonth === month;
+            const paidCount = state.members.filter((m) =>
+              isPaid(state, m.id, month),
+            ).length;
+            const collected = paidCount * state.monthlyAmount;
+            const receiver = state.members[month - 1]?.name || "—";
+            return (
+              <section key={month} className="card history-card">
+                <button
+                  type="button"
+                  id={`history-head-${month}`}
+                  className="history-head"
+                  aria-expanded={open}
+                  aria-controls={`history-body-${month}`}
+                  onClick={() =>
+                    setOpenMonth((prev) => (prev === month ? null : month))
+                  }
+                >
+                  <span className="history-head-top">
+                    <span className="history-title">
+                      شهر {month} · {pastMonthLabel(month)}
+                    </span>
+                    <svg
+                      className={`history-chevron${open ? " open" : ""}`}
+                      width="20"
+                      height="20"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  </span>
+                  <span className="history-sub">المستلم: {receiver}</span>
+                  <span className="history-summary">
+                    {paidCount}/{state.members.length} دفعوا · اتجمع{" "}
+                    {formatMoney(collected)} ج
+                  </span>
+                </button>
+                {open && (
+                  <div
+                    id={`history-body-${month}`}
+                    className="history-body"
+                    role="region"
+                    aria-labelledby={`history-head-${month}`}
+                  >
+                    <div className="history-rows">
+                      {state.members.map((member) => {
+                        const paid = isPaid(state, member.id, month);
+                        const key = `${month}:${member.id}`;
+                        return (
+                          <div key={member.id} className="history-row">
+                            <span className="history-name">{member.name}</span>
+                            {canEdit ? (
+                              <button
+                                type="button"
+                                className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
+                                aria-pressed={paid}
+                                aria-label={`تبديل حالة دفع ${member.name}`}
+                                disabled={busyKey === key}
+                                onClick={() =>
+                                  toggleHistoryPaid(month, member)
+                                }
+                              >
+                                {paid ? "دفع" : "لسه"}
+                              </button>
+                            ) : (
+                              <span
+                                className={
+                                  paid
+                                    ? "chip chip-paid history-status"
+                                    : "chip chip-unpaid history-status"
+                                }
+                              >
+                                {paid ? "دفع" : "لسه"}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </section>
+            );
+          })
+        )}
       </section>
     </div>
   );
@@ -1293,6 +1424,16 @@ export default function App() {
     }
   }
 
+  async function handleSetPaidForMonth(month, memberId, paid) {
+    try {
+      await setPaidForMonth(month, memberId, paid);
+      return true;
+    } catch {
+      showToast(WRITE_ERROR);
+      return false;
+    }
+  }
+
   async function handleAdvanceMonth() {
     try {
       return await advanceMonth();
@@ -1376,7 +1517,14 @@ export default function App() {
           />
           <Route
             path="/schedule"
-            element={<Schedule state={state} headerProps={headerProps} />}
+            element={
+              <Schedule
+                state={state}
+                canEdit={isManager}
+                headerProps={headerProps}
+                onSetPaidForMonth={handleSetPaidForMonth}
+              />
+            }
           />
           <Route
             path="/settings"

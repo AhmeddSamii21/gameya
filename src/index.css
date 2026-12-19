@@ -517,6 +517,89 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .schedule-month { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .schedule-name { font-weight: 600; }
 
+/* ---------- Past-months history (schedule screen) ---------- */
+.history-section {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.history-section-title { padding-inline: 4px; }
+
+.history-empty { padding-inline: 4px; }
+
+.history-card { padding: 8px 20px; min-width: 0; }
+
+.history-head {
+  width: 100%;
+  min-height: 56px;
+  border: none;
+  background: transparent;
+  text-align: right;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 10px 0;
+}
+
+.history-head-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.history-title {
+  font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif;
+  font-size: 17px;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.history-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+  transition: transform .2s ease;
+}
+
+.history-chevron.open { transform: rotate(180deg); }
+
+.history-sub { color: var(--muted); font-size: 13px; }
+
+.history-summary { font-size: 14px; font-weight: 600; }
+
+@keyframes history-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+.history-body { animation: history-in .18s ease both; }
+
+.history-rows { border-top: 1px solid var(--line); }
+
+.history-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+}
+
+.history-row + .history-row { border-top: 1px solid var(--line); }
+
+.history-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+.history-status { justify-content: center; }
+
 /* ---------- Member view ---------- */
 .view-head {
   display: flex;
@@ -800,6 +883,8 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   .remind-btn { transition: none; }
   .remind-btn:active { transform: none; }
   .progress-fill { transition: none; }
+  .history-body { animation: none; }
+  .history-chevron { transition: none; }
   
   *, *::before, *::after {
     animation-duration: .01ms !important;

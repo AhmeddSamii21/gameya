@@ -187,7 +187,7 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText }) {
   const [busy, setBusy] = useState(false);
   const [leaving, setLeaving] = useState(false);
   const note = info?.text ?? "لسه ما دفعش";
@@ -215,7 +215,18 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info })
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (
-        <>
+        <span className="member-actions">
+          {remindText && !leaving && (
+            <a
+              className="remind-btn"
+              href={`https://wa.me/?text=${encodeURIComponent(remindText)}`}
+              target="_blank"
+              rel="noreferrer"
+              aria-label={`ذكّر ${member.name} على واتساب`}
+            >
+              ذكّر
+            </a>
+          )}
           <button
             type="button"
             className="pay-btn"
@@ -227,7 +238,7 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info })
           {leaving && (
             <span className="payment-stamp">تم الدفع ✓</span>
           )}
-        </>
+        </span>
       )}
     </div>
   );

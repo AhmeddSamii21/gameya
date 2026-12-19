@@ -31,6 +31,7 @@ import {
 } from "./data/store";
 import { arabicCount } from "./arabic";
 import { dueInfo } from "./due";
+import { buildReminderText } from "./remind";
 import {
   Header,
   StampCircle,
@@ -177,6 +178,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot }) {
                   onPay={onPay}
                   canEdit={canEdit}
                   info={info}
+                  remindText={buildReminderText(state, member, info, memberLink(member.id))}
                 />
               ))
             )}

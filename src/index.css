@@ -352,6 +352,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .member-row {
   min-height: 68px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
   padding: 10px 0;
@@ -359,7 +360,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .member-row + .member-row { border-top: 1px solid var(--line); }
 
-.member-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.member-info { flex: 1 1 136px; min-width: 0; display: flex; flex-direction: column; }
 
 .member-name {
   font-family: "Baloo Bhaijaan 2", sans-serif;
@@ -389,6 +390,28 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 }
 
 .pay-btn:active { background: var(--primary-dark); }
+
+.member-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.remind-btn {
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 16px;
+  background: var(--paid-tint);
+  color: var(--paid);
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+  transition: transform .12s ease, background-color .2s ease;
+}
+
+.remind-btn:active { transform: scale(.97); }
 
 .empty-text { text-align: center; color: var(--muted); padding: 18px 0; margin: 0; }
 
@@ -774,6 +797,8 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   .row-leaving { animation: none; }
   button:not(:disabled) { transition: none; }
   button:not(:disabled):active { transform: none; }
+  .remind-btn { transition: none; }
+  .remind-btn:active { transform: none; }
   .progress-fill { transition: none; }
   
   *, *::before, *::after {

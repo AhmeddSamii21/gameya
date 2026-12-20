@@ -28,6 +28,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
+        env:
+          # Public Web Push (VAPID) key — safe to commit; override with the
+          # repo variable of the same name if the key pair is ever rotated.
+          VITE_FCM_VAPID_KEY: ${{ vars.VITE_FCM_VAPID_KEY || 'BKvUX4y9YTPVQ6utGBvqhjoCdvJtk4x1RQVgqORS0r6Hg5eTC64zykOftGYna2Be4MpR-Vetct8nPIXNsoorvZI' }}
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

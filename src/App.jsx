@@ -73,7 +73,9 @@ import {
   CollectionChart,
   AuditLogSection,
   MemberProfile,
+  PushRemindersCard,
 } from "./components";
+import { onForegroundPushMessage } from "./push";
 
 function rootLink(ledgerId = "family") {
   const base = window.location.origin + window.location.pathname;
@@ -736,7 +738,7 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
 
 // ---------- Member view: "/view?m=<memberId>" ----------
 
-function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, lang, t }) {
+function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, lang, t, ledgerId, showToast }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("m");
@@ -852,6 +854,8 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           </p>
         )}
       </section>
+
+      <PushRemindersCard ledgerId={ledgerId} memberId={member.id} lang={lang} t={t} showToast={showToast} />
 
       <section className="card roles-card">
         <h2 className="roles-title">{t.rolesTitle}</h2>
@@ -2230,6 +2234,25 @@ export default function App() {
     };
   }, []);
 
+  // Foreground push (app open): show the notification text as a toast.
+  // No-op when push is not configured or unsupported.
+  useEffect(() => {
+    let cancelled = false;
+    let unsubscribe = null;
+    onForegroundPushMessage((text) => {
+      if (!cancelled) showToast(text);
+    })
+      .then((unsub) => {
+        if (cancelled) unsub();
+        else unsubscribe = unsub;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (unsubscribe) unsubscribe();
+    };
+  }, [showToast]);
+
   // Keep <html lang/dir> in sync with the chosen language.
   useEffect(() => {
     const root = document.documentElement;
@@ -2760,6 +2783,8 @@ export default function App() {
                 fromCache={fromCache}
                 lang={lang}
                 t={t}
+                ledgerId={ledgerId}
+                showToast={showToast}
               />
             }
           />
@@ -2770,6 +2795,7 @@ export default function App() {
                 state={state}
                 lang={lang}
                 t={t}
+                showToast={showToast}
               />
             }
           />

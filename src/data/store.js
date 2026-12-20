@@ -822,3 +822,17 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
 export async function deleteLedger(ledgerId) {
   await deleteDoc(ledgerRefFor(ledgerId));
 }
+
+// --- Push subscriptions ----------------------------------------------------
+// One doc per device token, keyed by sha256(token) so the token itself is
+// never the document id. The daily sender (scripts/send-reminders.mjs)
+// reads these with a service account; the rules file only lets anyone
+// create/update a well-formed doc and restricts read/delete to the manager.
+
+export async function savePushSubscription(subId, data) {
+  await setDoc(doc(db, "subscriptions", subId), data);
+}
+
+export async function deletePushSubscription(subId) {
+  await deleteDoc(doc(db, "subscriptions", subId));
+}

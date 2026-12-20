@@ -916,6 +916,24 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .install-btn { flex-shrink: 0; }
 
+/* Push reminders toggle (member slip + member profile) */
+.push-card {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.push-text {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.push-btn { flex-shrink: 0; }
+
 .install-close-btn {
   width: 44px;
   height: 44px;

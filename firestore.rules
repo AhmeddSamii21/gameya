@@ -5,6 +5,10 @@ service cloud.firestore {
       allow read: if true;
       allow write: if request.auth != null && request.auth.token.email == 'ahmedsamiiv@gmail.com';
     }
+    match /subscriptions/{subId} {
+      allow create, update: if request.resource.data.keys().hasOnly(['ledgerId', 'memberId', 'token', 'lang', 'createdAt', 'lastSent']) && request.resource.data.ledgerId is string && request.resource.data.memberId is string && request.resource.data.token is string && request.resource.data.token.size() > 20 && request.resource.data.token.size() < 500;
+      allow read, delete: if request.auth != null && request.auth.token.email == 'ahmedsamiiv@gmail.com';
+    }
     match /{document=**} {
       allow read, write: if false;
     }

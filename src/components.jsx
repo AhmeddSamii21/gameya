@@ -13,6 +13,12 @@ import {
 } from "./data/store";
 import { monthLabelForLang } from "./i18n";
 import { dueInfo } from "./due";
+import {
+  isPushConfigured,
+  isPushSubscribedLocally,
+  subscribeToPushReminders,
+  unsubscribeFromPushReminders,
+} from "./push";
 
 // --- Small inline SVG icons (stroke 1.8, round caps) ---
 
@@ -606,9 +612,69 @@ export function SearchInput({ placeholder, value, onChange }) {
   );
 }
 
+// --- Push reminders toggle (member slip + member profile) ---
+// Without a configured VAPID key it renders the disabled "not set up"
+// state; nothing here can crash the slip/profile rendering.
+
+export function PushRemindersCard({ ledgerId, memberId, lang, t, showToast }) {
+  const configured = isPushConfigured();
+  const [subscribed, setSubscribed] = useState(() =>
+    isPushSubscribedLocally(ledgerId, memberId),
+  );
+  const [busy, setBusy] = useState(false);
+
+  async function enable() {
+    if (busy) return;
+    setBusy(true);
+    const result = await subscribeToPushReminders({ ledgerId, memberId, lang });
+    setBusy(false);
+    if (result.ok) {
+      setSubscribed(true);
+      if (showToast) showToast(t.pushEnabledToast);
+      return;
+    }
+    if (!showToast) return;
+    if (result.reason === "denied") showToast(t.pushDenied);
+    else if (result.reason === "unsupported") showToast(t.pushUnsupported);
+    else if (result.reason === "no-vapid") showToast(t.pushNotSetUp);
+    else showToast(t.pushError);
+  }
+
+  async function disable() {
+    if (busy) return;
+    setBusy(true);
+    await unsubscribeFromPushReminders({ ledgerId, memberId });
+    setBusy(false);
+    setSubscribed(false);
+    if (showToast) showToast(t.pushDisabledToast);
+  }
+
+  return (
+    <section className="card push-card">
+      <p className="push-text">
+        {!configured ? t.pushNotSetUp : subscribed ? t.pushEnabledState : t.pushEnable}
+      </p>
+      {subscribed && configured ? (
+        <button type="button" className="ghost-btn push-btn" onClick={disable} disabled={busy}>
+          {t.pushDisable}
+        </button>
+      ) : (
+        <button
+          type="button"
+          className="primary-btn push-btn"
+          onClick={enable}
+          disabled={busy || !configured}
+        >
+          {t.pushEnable}
+        </button>
+      )}
+    </section>
+  );
+}
+
 // --- Member Profile Page ---
 
-export function MemberProfile({ state, lang, t }) {
+export function MemberProfile({ state, lang, t, showToast }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("id");
@@ -744,6 +810,8 @@ export function MemberProfile({ state, lang, t }) {
           </p>
         )}
       </section>
+
+      <PushRemindersCard ledgerId={ledgerId} memberId={member.id} lang={lang} t={t} showToast={showToast} />
 
       <section className="card roles-card">
         <h2 className="roles-title">{t.rolesTitle}</h2>

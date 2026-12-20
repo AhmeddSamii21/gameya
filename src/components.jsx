@@ -122,6 +122,8 @@ export function Header({
   loadError,
   onRetry,
   authMode,
+  userName,
+  userPhotoURL,
   onSignIn,
   onSignOut,
   onShareRoot,
@@ -176,9 +178,18 @@ export function Header({
       </div>
 
       <div className="auth-row">
-        {authMode === "manager" ? (
+        {authMode !== "out" ? (
           <>
-            <span className="manager-pill">{t.managerPill}</span>
+            <span className="manager-pill user-chip">
+              {userPhotoURL ? (
+                <img className="user-avatar" src={userPhotoURL} alt="" width="24" height="24" />
+              ) : (
+                <span className="user-avatar user-avatar-fallback" aria-hidden="true">
+                  {(userName || "?").trim().charAt(0).toUpperCase() || "?"}
+                </span>
+              )}
+              <span title={fill(t.signedInAs, { name: userName || "" })}>{userName || ""}</span>
+            </span>
             <NavLink
               to={`/settings${ledgerQuery}`}
               className="icon-btn gear-link"
@@ -196,16 +207,9 @@ export function Header({
               {t.signOut}
             </button>
           </>
-        ) : authMode === "other" ? (
-          <>
-            <span className="manager-note">{t.notManagerNote}</span>
-            <button type="button" className="signout-btn" onClick={onSignOut}>
-              {t.signOut}
-            </button>
-          </>
         ) : (
           <button type="button" className="manager-btn" onClick={onSignIn}>
-            {t.signInManager}
+            {t.signIn}
           </button>
         )}
       </div>

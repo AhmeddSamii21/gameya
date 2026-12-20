@@ -36,11 +36,13 @@ import {
   signOutManager,
   ensureSeeded,
   normalizeLedgerId,
-  listLedgers,
+  listMyLedgers,
+  claimFamilyLedger,
   createLedger,
   deleteLedger,
   parseLedgerMembersCount,
   MANAGER_EMAIL,
+  FREE_LIMIT_ERROR_CODE,
 } from "./data/store";
 import {
   STRINGS,
@@ -83,9 +85,13 @@ function rootLink(ledgerId = "family") {
   return id === "family" ? base : `${base}#/?l=${id}`;
 }
 
-function memberLink(memberId, ledgerId = "family") {
+function memberLink(memberId, ledgerId = "family", memberToken = "") {
   const base = window.location.origin + window.location.pathname;
   const id = normalizeLedgerId(ledgerId);
+  const token = typeof memberToken === "string" ? memberToken : "";
+  // With a token the format is always #/view?m=<id>&l=<ledgerId>&k=<token>.
+  // Without one (pre-migration family ledger) the legacy format is kept.
+  if (token) return `${base}#/view?m=${memberId}&l=${id}&k=${token}`;
   return id === "family"
     ? `${base}#/view?m=${memberId}`
     : `${base}#/view?l=${id}&m=${memberId}`;
@@ -373,7 +379,7 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
                   onPay={setPayingMember}
                   canEdit={canEdit}
                   info={info}
-                  remindText={buildReminderText(state, member, info, memberLink(member.id, ledgerId), lang)}
+                  remindText={buildReminderText(state, member, info, memberLink(member.id, ledgerId, state.memberToken), lang)}
                   partialRemaining={
                     isPartialPaid(state, member.id, month)
                       ? amount - memberPaidAmount(state, member.id, month)
@@ -742,9 +748,33 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("m");
+  const tokenInLink = params.get("k");
+  // Token gate: once a ledger has a memberToken, a missing/mismatched k
+  // shows no member data at all. Ledgers without a token yet (family
+  // before its claim) keep working with the old token-less links.
+  const tokenInvalid = Boolean(state.memberToken) && tokenInLink !== state.memberToken;
   const member = wanted ? state.members.find((m) => m.id === wanted) : null;
   const total = state.members.length * state.monthlyAmount;
   const receiveAmount = useCountUp(total);
+
+  if (tokenInvalid) {
+    return (
+      <div className="page page-view page-enter" key={location.pathname}>
+        <header className="view-head">
+          <h1 className="app-title">{t.defaultLedgerName}</h1>
+          <span className="view-badge">
+            <EyeIcon />
+            {t.viewOnly}
+          </span>
+        </header>
+        <OfflineBanner online={online} fromCache={fromCache} t={t} />
+        <section className="card slip-card">
+          <h2 className="slip-turn">{t.invalidTokenTitle}</h2>
+          <p>{t.invalidTokenText}</p>
+        </section>
+      </div>
+    );
+  }
 
   if (!member) {
     return (
@@ -1017,12 +1047,12 @@ function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
 }
 
 // QR code for a member's personal link, generated locally (offline-safe).
-function QrModal({ member, ledgerId, onClose, t }) {
+function QrModal({ member, ledgerId, memberToken, onClose, t }) {
   const [src, setSrc] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    QRCode.toDataURL(memberLink(member.id, ledgerId), {
+    QRCode.toDataURL(memberLink(member.id, ledgerId, memberToken), {
       width: 220,
       margin: 2,
       color: { dark: "#000000", light: "#FFFFFF" },
@@ -1034,7 +1064,7 @@ function QrModal({ member, ledgerId, onClose, t }) {
     return () => {
       cancelled = true;
     };
-  }, [member, ledgerId]);
+  }, [member, ledgerId, memberToken]);
 
   useEffect(() => {
     function onKey(e) {
@@ -1495,10 +1525,11 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
   );
 }
 
-// Manager-only: list every ledger, switch between them, create a new
-// one, and delete a non-current one after typing its name exactly.
-// Listing can fail (rules not published yet) — that shows an error state.
-function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger, onDeleteLedger }) {
+// Signed-in owner only: list MY ledgers (ownerUid == my uid), switch
+// between them, create a new one (free plan: one ledger), and delete a
+// non-current one after typing its name exactly. Listing can fail
+// (rules not published yet) — that shows an error state.
+function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger, onDeleteLedger }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const sectionRef = useRef(null);
@@ -1519,17 +1550,22 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
 
   const load = useCallback(async () => {
     try {
-      setLedgers(await listLedgers());
+      setLedgers(await listMyLedgers(userUid));
       setLoadFailed(false);
     } catch {
       setLedgers([]);
       setLoadFailed(true);
     }
-  }, []);
+  }, [userUid]);
+
+  const atFreeLimit = Boolean(
+    ledgers && ledgers.length >= 1 && !ledgers.some((entry) => entry.plan === "pro"),
+  );
+  const canUseCreate = Boolean(userUid) && !atFreeLimit;
 
   useEffect(() => {
     let cancelled = false;
-    listLedgers()
+    listMyLedgers(userUid)
       .then((items) => {
         if (!cancelled) {
           setLedgers(items);
@@ -1545,7 +1581,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [userUid]);
 
   useEffect(() => {
     if (params.get("section") === "ledgers" && sectionRef.current) {
@@ -1558,7 +1594,11 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
     // Capture the visible count value first, before any guard or state
     // change can reset/re-render the field.
     const domCount = countInputRef.current?.value ?? "";
-    if (!canEdit || creating) return;
+    if (!userUid || creating) return;
+    if (atFreeLimit) {
+      showToast(t.freeLimitMessage);
+      return;
+    }
     const cleanName = name.trim();
     if (!cleanName) {
       showToast(t.errLedgerName);
@@ -1595,7 +1635,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
   }
 
   async function confirmDelete() {
-    if (!toDelete || deleting || !canEdit) return;
+    if (!toDelete || deleting || !userUid) return;
     if (toDelete.id === ledgerId) return;
     if (typed !== toDelete.name) return;
     setDeleting(true);
@@ -1648,7 +1688,6 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
                     <button
                       type="button"
                       className="ghost-btn ledger-open-btn"
-                      disabled={!canEdit}
                       onClick={() => navigate(withLedgerParam("/", entry.id))}
                     >
                       {t.switchLedgerButton}
@@ -1656,7 +1695,6 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
                     <button
                       type="button"
                       className="danger-outline-btn ledger-delete-btn"
-                      disabled={!canEdit}
                       onClick={() => requestDelete(entry)}
                     >
                       {t.deleteAction}
@@ -1669,6 +1707,15 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
         </div>
       )}
 
+      {atFreeLimit && (
+        <div className="free-limit-card" role="status">
+          <p className="empty-text">{t.freeLimitMessage}</p>
+          <button type="button" className="primary-btn" disabled>
+            {t.upgradePlan} · {t.comingSoon}
+          </button>
+        </div>
+      )}
+
       <h4 className="ledger-create-title">{t.createLedgerTitle}</h4>
       <form onSubmit={submitCreate} noValidate>
         <div className="settings-field">
@@ -1678,7 +1725,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
             className="settings-input"
             type="text"
             value={name}
-            disabled={!canEdit || creating}
+            disabled={!canUseCreate || creating}
             onChange={(e) => setName(e.target.value)}
           />
         </div>
@@ -1691,7 +1738,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
             min="1"
             inputMode="numeric"
             value={amount}
-            disabled={!canEdit || creating}
+            disabled={!canUseCreate || creating}
             onChange={(e) => setAmount(e.target.value)}
           />
         </div>
@@ -1707,7 +1754,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
             max="30"
             inputMode="numeric"
             defaultValue=""
-            disabled={!canEdit || creating}
+            disabled={!canUseCreate || creating}
           />
         </div>
         <div className="settings-field">
@@ -1716,7 +1763,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
             id="new-ledger-month"
             className="settings-input"
             value={firstMonth}
-            disabled={!canEdit || creating}
+            disabled={!canUseCreate || creating}
             onChange={(e) => setFirstMonth(e.target.value)}
           >
             {ARABIC_MONTHS.map((monthName) => (
@@ -1726,7 +1773,7 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
             ))}
           </select>
         </div>
-        <button type="submit" className="primary-btn settings-save-btn" disabled={!canEdit || creating}>
+        <button type="submit" className="primary-btn settings-save-btn" disabled={!canUseCreate || creating}>
           {t.createLedgerButton}
         </button>
       </form>
@@ -1766,7 +1813,8 @@ function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger,
 
 function Settings({
   state,
-  isManager,
+  isOwner,
+  userUid,
   canEdit,
   online,
   fromCache,
@@ -1827,7 +1875,7 @@ function Settings({
     );
   }
 
-  if (!isManager) {
+  if (!isOwner) {
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
@@ -1840,14 +1888,27 @@ function Settings({
         />
         <LanguageSettingsSection lang={lang} onLangChange={onLangChange} t={t} />
         <section className="card settings-gate">
-          <p className="settings-gate-text">{t.managerOnlyText}</p>
-          <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
-            {t.signInManager}
-          </button>
+          <p className="settings-gate-text">{userUid ? t.ownerOnlyText : t.managerOnlyText}</p>
+          {!userUid && (
+            <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
+              {t.signIn}
+            </button>
+          )}
           <Link className="settings-home-link" to={withLedgerParam("/", ledgerId)}>
             {t.backToHome}
           </Link>
         </section>
+        {userUid && (
+          <LedgersSection
+            ledgerId={ledgerId}
+            userUid={userUid}
+            lang={lang}
+            t={t}
+            showToast={showToast}
+            onCreateLedger={onCreateLedger}
+            onDeleteLedger={onDeleteLedger}
+          />
+        )}
       </div>
     );
   }
@@ -1922,7 +1983,7 @@ function Settings({
       <div className="settings-grid">
         <LedgersSection
           ledgerId={ledgerId}
-          canEdit={canEdit}
+          userUid={userUid}
           lang={lang}
           t={t}
           showToast={showToast}
@@ -2083,7 +2144,7 @@ function Settings({
       )}
 
       {qrMember && (
-        <QrModal member={qrMember} ledgerId={ledgerId} onClose={() => setQrMember(null)} t={t} />
+        <QrModal member={qrMember} ledgerId={ledgerId} memberToken={state.memberToken} onClose={() => setQrMember(null)} t={t} />
       )}
 
       {memberToDelete && (
@@ -2416,21 +2477,27 @@ export default function App() {
     setRetryNonce((n) => n + 1);
   }
 
-  // Manager auth.
+  // Any Google user may sign in. Ahmed additionally claims the family
+  // ledger once (transaction, never overwriting an existing ownerUid).
   useEffect(() => {
     const unsub = subscribeAuth((u) => {
       setUser(u || null);
       setAuthReady(true);
       if (u && u.email === MANAGER_EMAIL) {
-        ensureSeeded(ledgerId).catch(() => showToast(t.writeError));
+        claimFamilyLedger(u)
+          .then((claimed) => {
+            if (!claimed) return ensureSeeded("family");
+            return null;
+          })
+          .catch(() => showToast(t.writeError));
       }
     });
     return unsub;
-  }, [showToast, t, ledgerId]);
+  }, [showToast, t]);
 
-  const isManager = Boolean(user && user.email === MANAGER_EMAIL);
-  const canEdit = isManager && online && !fromCache;
-  const authMode = !user ? "out" : isManager ? "manager" : "other";
+  const isOwner = Boolean(user && state && state.ownerUid && user.uid === state.ownerUid);
+  const canEdit = isOwner && online && !fromCache;
+  const authMode = !user ? "out" : "in";
 
   async function handleSignIn() {
     try {
@@ -2582,19 +2649,24 @@ export default function App() {
   }
 
   async function handleCreateLedger(data) {
-    if (!canEdit) return null;
+    if (!user) {
+      showToast(t.signInRequired);
+      return null;
+    }
     try {
       const id = await createLedger(data);
       showToast(t.ledgerCreated);
       return id;
-    } catch {
-      showToast(t.writeError);
+    } catch (err) {
+      if (err?.code === FREE_LIMIT_ERROR_CODE) showToast(t.freeLimitMessage);
+      else if (err?.code === "auth-required") showToast(t.signInRequired);
+      else showToast(t.writeError);
       return null;
     }
   }
 
   async function handleDeleteLedger(id) {
-    if (!canEdit) return false;
+    if (!user) return false;
     if (id === ledgerId) return false;
     try {
       await deleteLedger(id);
@@ -2612,7 +2684,7 @@ export default function App() {
 
   function handleShareMember(member) {
     shareOrCopy(
-      memberLink(member.id, ledgerId),
+      memberLink(member.id, ledgerId, state?.memberToken),
       fill(t.copyMemberLink, { name: member.name }),
       showToast,
       t.writeError,
@@ -2655,6 +2727,8 @@ export default function App() {
     loadError: loadError && !fromCache,
     onRetry: handleRetry,
     authMode,
+    userName: user ? user.displayName || user.email || "" : "",
+    userPhotoURL: user?.photoURL || null,
     onSignIn: handleSignIn,
     onSignOut: handleSignOut,
     onShareRoot: handleShareRoot,
@@ -2743,7 +2817,8 @@ export default function App() {
               <Settings
                 key={ledgerId}
                 state={state}
-                isManager={isManager}
+                isOwner={isOwner}
+                userUid={user?.uid || ""}
                 canEdit={canEdit}
                 online={online}
                 fromCache={fromCache}

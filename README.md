@@ -46,3 +46,23 @@ real keys**:
 4. **Verify safely** — run the `Daily instalment reminders` workflow
    manually with the `dry_run` input checked and read the summary line
    (counts only, never tokens) before relying on the daily schedule.
+
+## Multi-user ownership (Stage 20) — owner must publish the rules
+
+Any Google user can sign in and own ledgers (`ownerUid == uid`); only
+the owner sees edit controls. The family ledger `ledgers/family` is
+claimed once by `ahmedsamiiv@gmail.com` in a transaction (sets
+`ownerUid`/`ownerEmail`/`plan: "pro"` and a `memberToken` if missing;
+an existing `ownerUid` is never overwritten), so its data and id are
+unchanged. Member links are `#/view?m=<id>&l=<ledgerId>&k=<memberToken>`;
+once a ledger has a token, a missing/wrong `k` shows "اللينك ده مش صالح"
+with no member data. Old token-less family links work only until the
+claim adds a token. Free plan allows one owned ledger (client-enforced;
+a `pro` ledger lifts the limit) — no payment yet.
+
+**Publish `firestore.rules` after deploy** (Firebase console →
+Firestore Database → Rules, or `firebase deploy --only firestore:rules`).
+Until then the old published rules still allow only Ahmed to write, so
+other users' creates/edits fail gracefully. Token privacy is soft until
+Cloud Functions validate it server-side: ledger reads remain public in
+the rules and the token is checked client-side on the view page.

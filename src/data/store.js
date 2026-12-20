@@ -13,6 +13,8 @@ import {
   deleteDoc,
   onSnapshot,
   runTransaction,
+  query,
+  where,
 } from "firebase/firestore";
 import {
   onAuthStateChanged,
@@ -38,6 +40,55 @@ export function ledgerRefFor(ledgerId = DEFAULT_LEDGER_ID) {
 }
 
 export const MANAGER_EMAIL = "ahmedsamiiv@gmail.com";
+
+// Unguessable member-link token (32 hex chars from crypto randomness).
+export function generateMemberToken() {
+  const bytes = new Uint8Array(16);
+  window.crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const FREE_LIMIT_ERROR_CODE = "free-ledger-limit";
+
+// Claim the family ledger for Ahmed exactly once: only when it has no
+// ownerUid yet. An existing ownerUid is never overwritten. Missing
+// token/createdAt are filled in; plan becomes "pro" for the family.
+export async function claimFamilyLedger(user) {
+  if (!user || user.email !== MANAGER_EMAIL || !user.uid) return false;
+  const ref = ledgerRefFor(DEFAULT_LEDGER_ID);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const now = Date.now();
+    if (!snap.exists()) {
+      tx.set(ref, {
+        ...seedState(),
+        lastUpdated: now,
+        ownerUid: user.uid,
+        ownerEmail: user.email,
+        createdAt: now,
+        plan: "pro",
+        memberToken: generateMemberToken(),
+      });
+      return true;
+    }
+    const data = snap.data() || {};
+    if (data.ownerUid) return false;
+    const updates = {
+      ownerUid: user.uid,
+      ownerEmail: user.email,
+      plan: "pro",
+      lastUpdated: now,
+    };
+    if (typeof data.memberToken !== "string" || !data.memberToken) {
+      updates.memberToken = generateMemberToken();
+    }
+    if (typeof data.createdAt !== "number" && !data.createdAt) {
+      updates.createdAt = now;
+    }
+    tx.update(ref, updates);
+    return true;
+  });
+}
 
 export const ARABIC_MONTHS = [
   "يناير",
@@ -620,9 +671,13 @@ export function signInManager() {
   return signInWithPopup(auth, new GoogleAuthProvider());
 }
 
+export const signInUser = signInManager;
+
 export function signOutManager() {
   return signOut(auth);
 }
+
+export const signOutUser = signOutManager;
 
 // Small helpers used by several screens.
 export function isPaid(state, memberId, month = state.currentMonth) {
@@ -754,7 +809,36 @@ export async function listLedgers() {
   return ledgers;
 }
 
-// Parse a members-count input: Arabic-Indic (٠-٩) and Persian (۰-۹)
+// Ledgers owned by one user (ownerUid == uid). This is the "جمعياتي"
+// list; it never returns other users' ledgers.
+export async function listMyLedgers(uid) {
+  if (!uid) return [];
+  const snap = await getDocs(
+    query(collection(db, "ledgers"), where("ownerUid", "==", uid)),
+  );
+  const ledgers = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      name: typeof data.name === "string" && data.name ? data.name : d.id,
+      membersCount: Array.isArray(data.members) ? data.members.length : 0,
+      currentMonth: typeof data.currentMonth === "number" ? data.currentMonth : 1,
+      currentMonthLabel:
+        typeof data.currentMonthLabel === "string" ? data.currentMonthLabel : "",
+      ownerUid: typeof data.ownerUid === "string" ? data.ownerUid : "",
+      ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
+      plan: typeof data.plan === "string" ? data.plan : "free",
+    };
+  });
+  ledgers.sort((a, b) => {
+    if (a.id === DEFAULT_LEDGER_ID) return -1;
+    if (b.id === DEFAULT_LEDGER_ID) return 1;
+    return a.name.localeCompare(b.name);
+  });
+  return ledgers;
+}
+
+// Parse a members-count input: Arabic-Indic (٠-٩) and Persian (۰-٩)
 // digits are converted to ASCII first, so the count is the same no
 // matter which keyboard/layout produced it. Returns null when invalid.
 export function parseLedgerMembersCount(value) {
@@ -768,9 +852,25 @@ export function parseLedgerMembersCount(value) {
 }
 
 // Validate then create a new ledger doc with seeded members عضو 1..N.
+// Requires sign-in; the doc is stamped with ownerUid/ownerEmail/
+// createdAt/plan:"free"/memberToken. Free plan allows one owned ledger
+// (a "pro" owned ledger lifts the limit) — throws FREE_LIMIT_ERROR_CODE.
 // Returns the generated id. Throws before writing anything when invalid
 // or when no unique id could be found.
 export async function createLedger({ name, monthlyAmount, membersCount, firstMonthLabel }) {
+  const owner = auth.currentUser;
+  if (!owner) {
+    const err = new Error("الخطة المجانية جمعية واحدة — رقّي خطتك");
+    err.code = "auth-required";
+    throw err;
+  }
+  const owned = await listMyLedgers(owner.uid);
+  const isPro = owned.some((entry) => entry.plan === "pro");
+  if (!isPro && owned.length >= 1) {
+    const err = new Error("الخطة المجانية جمعية واحدة — رقّي خطتك");
+    err.code = FREE_LIMIT_ERROR_CODE;
+    throw err;
+  }
   const cleanName = typeof name === "string" ? name.trim() : "";
   if (!cleanName) throw new Error("اسم الدفتر ناقص");
   const amount = Number(monthlyAmount);
@@ -798,6 +898,11 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     members,
     payments: {},
     log: [],
+    ownerUid: owner.uid,
+    ownerEmail: owner.email || "",
+    createdAt: Date.now(),
+    plan: "free",
+    memberToken: generateMemberToken(),
   };
 
   for (let attempt = 0; attempt < 10; attempt += 1) {

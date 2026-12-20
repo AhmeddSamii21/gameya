@@ -248,7 +248,11 @@ function buildMessage(ledger, member, sub, diff) {
   return { title, body, lang };
 }
 
-function memberSlipLink(ledgerId, memberId) {
+function memberSlipLink(ledgerId, memberId, memberToken) {
+  const token = typeof memberToken === "string" ? memberToken : "";
+  if (token) {
+    return `${SITE}#/view?m=${encodeURIComponent(memberId)}&l=${encodeURIComponent(ledgerId)}&k=${encodeURIComponent(token)}`;
+  }
   return ledgerId === "family"
     ? `${SITE}#/view?m=${encodeURIComponent(memberId)}`
     : `${SITE}#/view?m=${encodeURIComponent(memberId)}&l=${encodeURIComponent(ledgerId)}`;
@@ -365,7 +369,7 @@ async function main() {
     }
 
     const message = buildMessage(ledger, member, data, diff);
-    const link = memberSlipLink(ledgerId, memberId);
+    const link = memberSlipLink(ledgerId, memberId, ledger.memberToken);
 
     if (DRY_RUN) {
       counts.wouldSend += 1;

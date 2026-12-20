@@ -446,3 +446,70 @@ export function isPaid(state, memberId, month = state.currentMonth) {
 export function formatMoney(amount) {
   return amount.toLocaleString("en-US");
 }
+
+// Backup and restore ledger
+export function exportBackup() {
+  const exportedAt = new Date().toISOString();
+  return {
+    exportedAt,
+    ledger: {
+      name: state.name,
+      monthlyAmount: state.monthlyAmount,
+      currentMonth: state.currentMonth,
+      currentMonthLabel: state.currentMonthLabel,
+      dueMode: state.dueMode,
+      dueDay: state.dueDay,
+      dueDate: state.dueDate,
+      members: state.members,
+      payments: state.payments,
+    },
+  };
+}
+
+export async function restoreLedger(ledger) {
+  // Strict validation
+  if (
+    !ledger ||
+    typeof ledger !== "object" ||
+    !ledger.ledger ||
+    typeof ledger.ledger !== "object"
+  ) {
+    return false;
+  }
+
+  const { ledger: ledgerData } = ledger;
+  if (
+    !ledgerData.name ||
+    typeof ledgerData.name !== "string" ||
+    !ledgerData.monthlyAmount ||
+    typeof ledgerData.monthlyAmount !== "number" ||
+    ledgerData.monthlyAmount < 1 ||
+    !Array.isArray(ledgerData.members) ||
+    ledgerData.members.length < 2 ||
+    !ledgerData.members.every((m) => m && typeof m.id === "string" && typeof m.name === "string") ||
+    !Number.isInteger(ledgerData.currentMonth) ||
+    ledgerData.currentMonth < 1 ||
+    ledgerData.currentMonth > ledgerData.members.length ||
+    typeof ledgerData.currentMonthLabel !== "string" ||
+    !ledgerData.payments ||
+    typeof ledgerData.payments !== "object"
+  ) {
+    return false;
+  }
+
+  await mutateLedger((_state) => {
+    return {
+      name: ledgerData.name,
+      monthlyAmount: ledgerData.monthlyAmount,
+      currentMonth: ledgerData.currentMonth,
+      currentMonthLabel: ledgerData.currentMonthLabel,
+      dueMode: ledgerData.dueMode || "none",
+      dueDay: ledgerData.dueDay || null,
+      dueDate: ledgerData.dueDate || null,
+      members: ledgerData.members,
+      payments: ledgerData.payments,
+    };
+  });
+
+  return true;
+}

@@ -20,6 +20,7 @@ import {
   setPaidForMonth,
   advanceMonth,
   resetLedger,
+  restoreLedger,
   ARABIC_MONTHS,
   getNextMonthLabel,
   isPaid,
@@ -56,6 +57,10 @@ import {
   ErrorBanner,
   DemoBanner,
   useCountUp,
+  BackupSection,
+  PrintSummarySection,
+  StatsCard,
+  MemberProfile,
 } from "./components";
 
 function rootLink() {
@@ -170,6 +175,8 @@ function OfflineBanner({ online, fromCache, t }) {
   );
 }
 
+export { OfflineBanner };
+
 function isStandaloneDisplay() {
   try {
     if (window.matchMedia("(display-mode: standalone)").matches) return true;
@@ -217,18 +224,16 @@ function InstallCard({ visible, ios, onInstall, onDismiss, t }) {
 function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCache, lang, t, installCard }) {
   const location = useLocation();
   const month = state.currentMonth;
-  const paidMembers = state.members.filter((m) => isPaid(state, m.id, month));
-  const unpaidMembers = state.members.filter((m) => !isPaid(state, m.id, month));
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
   const info = dueInfo(state, lang);
   const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
 
   // Count-up animations
-  const paidCount = useCountUp(paidMembers.length);
+  const paidCount = useCountUp(state.members.filter((m) => isPaid(state, m.id, month)).length);
   const totalAmount = useCountUp(state.members.length * amount);
-  const collectedAmount = useCountUp(paidMembers.length * amount);
-  const remainingAmount = useCountUp(unpaidMembers.length * amount);
+  const collectedAmount = useCountUp(state.members.filter((m) => isPaid(state, m.id, month)).length * amount);
+  const remainingAmount = useCountUp((state.members.length - state.members.filter((m) => isPaid(state, m.id, month)).length) * amount);
 
   return (
     <div className="page page-home page-enter" key={location.pathname}>
@@ -244,6 +249,8 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
           t={t}
         />
       )}
+
+      <StatsCard state={state} t={t} />
 
       <div className="home-grid">
         <section className="card">
@@ -287,14 +294,14 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
         <div className="home-col">
           <div className="section-head">
             <h2 className="section-title">{t.notPaidYet}</h2>
-            <span className="small-muted">{countWords(lang, t, unpaidMembers.length, "member")}</span>
+            <span className="small-muted">{countWords(lang, t, state.members.length - state.members.filter((m) => isPaid(state, m.id, month)).length, "member")}</span>
           </div>
 
           <section className="card card-list">
-            {unpaidMembers.length === 0 ? (
+            {state.members.filter((m) => !isPaid(state, m.id, month)).length === 0 ? (
               <p className="empty-text">{t.everyonePaidThisMonth}</p>
             ) : (
-              unpaidMembers.map((member) => (
+              state.members.filter((m) => !isPaid(state, m.id, month)).map((member) => (
                 <MemberRow
                   key={member.id}
                   member={member}
@@ -325,7 +332,9 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
 function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache, t }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
+  const [searchTerm, setSearchTerm] = useState("");
   const location = useLocation();
+  const navigate = useNavigate();
   const month = state.currentMonth;
   const paidCount = state.members.filter((m) => isPaid(state, m.id, month)).length;
   const unpaidCount = state.members.length - paidCount;
@@ -340,6 +349,10 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
     }
   }
 
+  const filteredMembers = state.members.filter((member) =>
+    member.name.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
   return (
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
@@ -350,6 +363,15 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
         <span className="chip chip-unpaid">{fill(t.pendingCountChip, { count: unpaidCount })}</span>
       </div>
 
+      <input
+        type="text"
+        className="search-input"
+        placeholder={t.searchPlaceholder}
+        value={searchTerm}
+        onChange={(e) => setSearchTerm(e.target.value)}
+        style={{ marginTop: "16px" }}
+      />
+
       <section className="card card-table">
         <div className="table-head table-row" aria-hidden="true">
           <span>#</span>
@@ -358,36 +380,55 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
           <span>{t.colThisMonth}</span>
           <span />
         </div>
-        {state.members.map((member, index) => {
-          const role =
-            index + 1 < month
-              ? t.roleReceived
-              : index + 1 === month
-                ? t.roleCurrent
-                : fill(t.monthOf, { n: index + 1 });
-          const paid = isPaid(state, member.id, month);
-          return (
-            <div
-              key={member.id}
-              className={"table-row body-row" + (index + 1 === month ? " row-current" : "")}
-            >
-              <span className="num">{index + 1}</span>
-              <span className="t-name">{member.name}</span>
-              <span className="t-role">{role}</span>
-              <span className={paid ? "status-paid" : "status-unpaid"}>
-                {paid ? t.statusPaid : t.statusPending}
-              </span>
-              <button
-                type="button"
-                className="share-row-btn"
-                aria-label={fill(t.shareMemberLinkAria, { name: member.name })}
-                onClick={() => onShareMember(member)}
+        {filteredMembers.length === 0 ? (
+          <p className="empty-text">{t.noMemberFound}</p>
+        ) : (
+          filteredMembers.map((member) => {
+            const index = state.members.findIndex((m) => m.id === member.id);
+            const role =
+              index + 1 < month
+                ? t.roleReceived
+                : index + 1 === month
+                  ? t.roleCurrent
+                  : fill(t.monthOf, { n: index + 1 });
+            const paid = isPaid(state, member.id, month);
+            const openProfile = () => navigate(`/member?id=${member.id}`);
+            return (
+              <div
+                key={member.id}
+                className={"table-row body-row member-row-link" + (index + 1 === month ? " row-current" : "")}
+                role="link"
+                tabIndex={0}
+                aria-label={fill(t.memberProfileAria, { name: member.name })}
+                onClick={openProfile}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    openProfile();
+                  }
+                }}
               >
-                <ShareIcon />
-              </button>
-            </div>
-          );
-        })}
+                <span className="num">{index + 1}</span>
+                <span className="t-name">{member.name}</span>
+                <span className="t-role">{role}</span>
+                <span className={paid ? "status-paid" : "status-unpaid"}>
+                  {paid ? t.statusPaid : t.statusPending}
+                </span>
+                <button
+                  type="button"
+                  className="share-row-btn"
+                  aria-label={fill(t.shareMemberLinkAria, { name: member.name })}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onShareMember(member);
+                  }}
+                >
+                  <ShareIcon />
+                </button>
+              </div>
+            );
+          })
+        )}
       </section>
 
       {open && canEdit && (
@@ -1390,6 +1431,28 @@ function Settings({
             {t.resetLedgerButton}
           </button>
         </section>
+
+        <BackupSection
+          canEdit={canEdit}
+          t={t}
+          showToast={showToast}
+          onRestore={(backup, _filename) => {
+            // Extract backup info for confirmation modal
+            const backupDate = backup.exportedAt
+              ? new Date(backup.exportedAt).toLocaleString(lang === "en" ? "en-US" : "ar-EG")
+              : t.defaultLedgerName;
+            const backupMonth = backup.ledger.currentMonth;
+            const backupCount = backup.ledger.members.length;
+
+            if (window.confirm(
+              fill(t.restoreBackupConfirm, {}) + "\n\n" +
+              fill(t.restoreBackupConfirmDetails, { date: backupDate, month: backupMonth, count: backupCount })
+            )) {
+              return restoreLedger(backup.ledger);
+            }
+            return false;
+          }}
+        />
       </div>
 
       {memberToDelete && (
@@ -1977,6 +2040,16 @@ export default function App() {
             }
           />
           <Route
+            path="/member"
+            element={
+              <MemberProfile
+                state={state}
+                lang={lang}
+                t={t}
+              />
+            }
+          />
+          <Route
             path="*"
             element={
               <Home
@@ -2001,6 +2074,7 @@ export default function App() {
   return (
     <>
       {content}
+      {state && <PrintSummarySection state={state} lang={lang} t={t} />}
       {updateAvailable && (
         <div className="update-bar" role="status">
           <span className="update-bar-text">{t.updateAvailableText}</span>

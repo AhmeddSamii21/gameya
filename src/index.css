@@ -510,6 +510,8 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 }
 
 .body-row { min-height: 52px; border-radius: 0; }
+.body-row.member-row-link { cursor: pointer; }
+.profile-back-link { align-self: flex-start; }
 .body-row + .body-row { border-top: 1px solid var(--line); }
 
 .row-current { background: var(--primary-tint); }
@@ -1359,4 +1361,48 @@ select.settings-input { cursor: pointer; }
   .settings-area-pay { grid-area: pay; }
   .settings-area-advance { grid-area: advance; }
   .settings-area-reset { grid-area: reset; }
+}
+
+/* ---------- Print-only month summary (Stage 14) ---------- */
+.print-summary { display: none; }
+
+@media print {
+  body { background: #FFFFFF; color: #000000; }
+
+  #root > *:not(.print-summary),
+  .page,
+  .update-bar,
+  .toast { display: none !important; }
+
+  .print-summary {
+    display: block !important;
+    background: #FFFFFF;
+    color: #000000;
+    font-size: 14px;
+    line-height: 1.8;
+    padding: 24px;
+  }
+
+  :root[data-theme="dark"] .print-summary {
+    background: #FFFFFF;
+    color: #000000;
+  }
+
+  .print-summary h2 { margin: 0 0 8px; font-size: 22px; color: #000000; }
+  .print-summary p { margin: 0 0 4px; color: #000000; }
+
+  .print-summary table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 16px;
+    color: #000000;
+  }
+
+  .print-summary th,
+  .print-summary td {
+    border: 1px solid #000000;
+    padding: 6px 10px;
+    text-align: start;
+    color: #000000;
+  }
 }

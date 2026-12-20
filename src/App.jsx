@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from "react";
 import {
   HashRouter,
   Routes,
@@ -35,6 +35,11 @@ import {
   signInManager,
   signOutManager,
   ensureSeeded,
+  normalizeLedgerId,
+  listLedgers,
+  createLedger,
+  deleteLedger,
+  parseLedgerMembersCount,
   MANAGER_EMAIL,
 } from "./data/store";
 import {
@@ -70,12 +75,54 @@ import {
   MemberProfile,
 } from "./components";
 
-function rootLink() {
-  return window.location.origin + window.location.pathname;
+function rootLink(ledgerId = "family") {
+  const base = window.location.origin + window.location.pathname;
+  const id = normalizeLedgerId(ledgerId);
+  return id === "family" ? base : `${base}#/?l=${id}`;
 }
 
-function memberLink(memberId) {
-  return rootLink() + "#/view?m=" + memberId;
+function memberLink(memberId, ledgerId = "family") {
+  const base = window.location.origin + window.location.pathname;
+  const id = normalizeLedgerId(ledgerId);
+  return id === "family"
+    ? `${base}#/view?m=${memberId}`
+    : `${base}#/view?l=${id}&m=${memberId}`;
+}
+
+// Append ?l=<id> (or &l=<id>) to an internal route. The family ledger
+// keeps the old param-free format so existing links stay identical.
+function withLedgerParam(path, ledgerId = "family") {
+  const id = normalizeLedgerId(ledgerId);
+  if (id === "family") return path;
+  return path + (path.includes("?") ? "&" : "?") + `l=${id}`;
+}
+
+// Current ledger id from the hash query (?l=<id> on any route). Missing
+// or invalid means the family ledger, so old links keep working.
+function readLedgerIdFromHash() {
+  try {
+    const hash = window.location.hash;
+    const qIndex = hash.indexOf("?");
+    if (qIndex === -1) return "family";
+    return normalizeLedgerId(new URLSearchParams(hash.slice(qIndex + 1)).get("l"));
+  } catch {
+    return "family";
+  }
+}
+
+// React Router navigates with history.pushState, which does NOT fire
+// hashchange — so a window hashchange listener alone misses in-app
+// ledger switches and the old ledger stays subscribed. This component
+// lives inside the HashRouter and syncs the selected ledger from the
+// router location on every navigation (layout effect: before paint).
+function LedgerIdSync({ onLedgerIdChange }) {
+  const location = useLocation();
+  useLayoutEffect(() => {
+    onLedgerIdChange(
+      normalizeLedgerId(new URLSearchParams(location.search).get("l")),
+    );
+  }, [location.search, onLedgerIdChange]);
+  return null;
 }
 
 // Share with the native sheet when available, otherwise copy the link
@@ -228,7 +275,7 @@ function InstallCard({ visible, ios, onInstall, onDismiss, t }) {
 
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard }) {
+function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId }) {
   const location = useLocation();
   const [payingMember, setPayingMember] = useState(null);
   const month = state.currentMonth;
@@ -324,7 +371,7 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
                   onPay={setPayingMember}
                   canEdit={canEdit}
                   info={info}
-                  remindText={buildReminderText(state, member, info, memberLink(member.id), lang)}
+                  remindText={buildReminderText(state, member, info, memberLink(member.id, ledgerId), lang)}
                   partialRemaining={
                     isPartialPaid(state, member.id, month)
                       ? amount - memberPaidAmount(state, member.id, month)
@@ -360,7 +407,7 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
 
 // ---------- Members: "/members" ----------
 
-function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache, t }) {
+function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache, t, ledgerId }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -427,7 +474,7 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
             const partialRemaining = partial
               ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
               : 0;
-            const openProfile = () => navigate(`/member?id=${member.id}`);
+            const openProfile = () => navigate(withLedgerParam(`/member?id=${member.id}`, ledgerId));
             return (
               <div
                 key={member.id}
@@ -834,7 +881,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
 
 // Centered confirmation dialog. Focus starts on the cancel button and
 // Escape (or clicking the overlay) closes it.
-function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVariant = "primary", busy = false, t }) {
+function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVariant = "primary", busy = false, confirmDisabled = false, t }) {
   const cancelRef = useRef(null);
 
   useEffect(() => {
@@ -872,7 +919,7 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
           <button
             type="button"
             className={confirmVariant === "danger" ? "danger-btn" : "primary-btn"}
-            disabled={busy}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
           >
             {confirmLabel}
@@ -966,12 +1013,12 @@ function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
 }
 
 // QR code for a member's personal link, generated locally (offline-safe).
-function QrModal({ member, onClose, t }) {
+function QrModal({ member, ledgerId, onClose, t }) {
   const [src, setSrc] = useState("");
 
   useEffect(() => {
     let cancelled = false;
-    QRCode.toDataURL(memberLink(member.id), {
+    QRCode.toDataURL(memberLink(member.id, ledgerId), {
       width: 220,
       margin: 2,
       color: { dark: "#000000", light: "#FFFFFF" },
@@ -983,7 +1030,7 @@ function QrModal({ member, onClose, t }) {
     return () => {
       cancelled = true;
     };
-  }, [member]);
+  }, [member, ledgerId]);
 
   useEffect(() => {
     function onKey(e) {
@@ -1444,6 +1491,275 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
   );
 }
 
+// Manager-only: list every ledger, switch between them, create a new
+// one, and delete a non-current one after typing its name exactly.
+// Listing can fail (rules not published yet) — that shows an error state.
+function LedgersSection({ ledgerId, canEdit, lang, t, showToast, onCreateLedger, onDeleteLedger }) {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const sectionRef = useRef(null);
+  const [ledgers, setLedgers] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [name, setName] = useState("");
+  const [amount, setAmount] = useState("");
+  // The members-count input is deliberately uncontrolled: the DOM field
+  // is the single source of truth, read synchronously at submit time.
+  // No React state mirrors it, so display and submitted value cannot
+  // diverge (composition/autofill/fast-typing safe).
+  const countInputRef = useRef(null);
+  const [firstMonth, setFirstMonth] = useState(ARABIC_MONTHS[0]);
+  const [creating, setCreating] = useState(false);
+  const [toDelete, setToDelete] = useState(null);
+  const [typed, setTyped] = useState("");
+  const [deleting, setDeleting] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      setLedgers(await listLedgers());
+      setLoadFailed(false);
+    } catch {
+      setLedgers([]);
+      setLoadFailed(true);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    listLedgers()
+      .then((items) => {
+        if (!cancelled) {
+          setLedgers(items);
+          setLoadFailed(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLedgers([]);
+          setLoadFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (params.get("section") === "ledgers" && sectionRef.current) {
+      sectionRef.current.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [params]);
+
+  async function submitCreate(e) {
+    e.preventDefault();
+    // Capture the visible count value first, before any guard or state
+    // change can reset/re-render the field.
+    const domCount = countInputRef.current?.value ?? "";
+    if (!canEdit || creating) return;
+    const cleanName = name.trim();
+    if (!cleanName) {
+      showToast(t.errLedgerName);
+      return;
+    }
+    const amountValue = Number(amount);
+    if (amount.trim() === "" || !Number.isFinite(amountValue) || amountValue < 1) {
+      showToast(t.errAmount);
+      return;
+    }
+    const countValue = parseLedgerMembersCount(domCount);
+    if (countValue === null) {
+      showToast(t.errMembersCount);
+      return;
+    }
+    if (!ARABIC_MONTHS.includes(firstMonth)) {
+      showToast(t.errMonthName);
+      return;
+    }
+    setCreating(true);
+    const id = await onCreateLedger({
+      name: cleanName,
+      monthlyAmount: amountValue,
+      membersCount: countValue,
+      firstMonthLabel: firstMonth,
+    });
+    setCreating(false);
+    if (id) navigate(withLedgerParam("/", id));
+  }
+
+  function requestDelete(entry) {
+    setTyped("");
+    setToDelete(entry);
+  }
+
+  async function confirmDelete() {
+    if (!toDelete || deleting || !canEdit) return;
+    if (toDelete.id === ledgerId) return;
+    if (typed !== toDelete.name) return;
+    setDeleting(true);
+    const ok = await onDeleteLedger(toDelete.id);
+    setDeleting(false);
+    if (ok) {
+      setToDelete(null);
+      setTyped("");
+      load();
+    }
+  }
+
+  return (
+    <section className="card settings-card settings-area-ledgers" id="my-ledgers" ref={sectionRef}>
+      <h3 className="settings-section-title">{t.myLedgersTitle}</h3>
+
+      {ledgers === null ? (
+        <p className="empty-text">{t.ledgersLoading}</p>
+      ) : loadFailed ? (
+        <div className="ledger-list-error">
+          <p className="empty-text">{t.ledgersLoadError}</p>
+          <button type="button" className="ghost-btn" onClick={load}>
+            {t.tryAgain}
+          </button>
+        </div>
+      ) : ledgers.length === 0 ? (
+        <p className="empty-text">{t.ledgersEmpty}</p>
+      ) : (
+        <div className="ledgers-list">
+          {ledgers.map((entry) => {
+            const isCurrent = entry.id === ledgerId;
+            return (
+              <div key={entry.id} className={"ledger-row" + (isCurrent ? " ledger-row-current-row" : "")}>
+                <div className="ledger-row-info">
+                  <span className="ledger-row-name">{entry.name}</span>
+                  <span className="small-muted">
+                    {countWords(lang, t, entry.membersCount, "member")} ·{" "}
+                    {entry.currentMonthLabel
+                      ? fill(t.monthAndLabel, {
+                          month: entry.currentMonth,
+                          label: monthLabelForLang(entry.currentMonthLabel, lang),
+                        })
+                      : fill(t.monthOf, { n: entry.currentMonth })}
+                  </span>
+                </div>
+                {isCurrent ? (
+                  <span className="chip chip-paid ledger-current-badge">{t.currentLedgerBadge}</span>
+                ) : (
+                  <span className="ledger-row-actions">
+                    <button
+                      type="button"
+                      className="ghost-btn ledger-open-btn"
+                      disabled={!canEdit}
+                      onClick={() => navigate(withLedgerParam("/", entry.id))}
+                    >
+                      {t.switchLedgerButton}
+                    </button>
+                    <button
+                      type="button"
+                      className="danger-outline-btn ledger-delete-btn"
+                      disabled={!canEdit}
+                      onClick={() => requestDelete(entry)}
+                    >
+                      {t.deleteAction}
+                    </button>
+                  </span>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      <h4 className="ledger-create-title">{t.createLedgerTitle}</h4>
+      <form onSubmit={submitCreate} noValidate>
+        <div className="settings-field">
+          <label htmlFor="new-ledger-name">{t.ledgerNameLabel}</label>
+          <input
+            id="new-ledger-name"
+            className="settings-input"
+            type="text"
+            value={name}
+            disabled={!canEdit || creating}
+            onChange={(e) => setName(e.target.value)}
+          />
+        </div>
+        <div className="settings-field">
+          <label htmlFor="new-ledger-amount">{t.monthlyAmountLabel}</label>
+          <input
+            id="new-ledger-amount"
+            className="settings-input"
+            type="number"
+            min="1"
+            inputMode="numeric"
+            value={amount}
+            disabled={!canEdit || creating}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+        </div>
+        <div className="settings-field">
+          <label htmlFor="new-ledger-count">{t.membersCountLabel}</label>
+          <input
+            id="new-ledger-count"
+            name="membersCount"
+            ref={countInputRef}
+            className="settings-input"
+            type="number"
+            min="2"
+            max="30"
+            inputMode="numeric"
+            defaultValue=""
+            disabled={!canEdit || creating}
+          />
+        </div>
+        <div className="settings-field">
+          <label htmlFor="new-ledger-month">{t.firstMonthLabel}</label>
+          <select
+            id="new-ledger-month"
+            className="settings-input"
+            value={firstMonth}
+            disabled={!canEdit || creating}
+            onChange={(e) => setFirstMonth(e.target.value)}
+          >
+            {ARABIC_MONTHS.map((monthName) => (
+              <option key={monthName} value={monthName}>
+                {monthLabelForLang(monthName, lang)}
+              </option>
+            ))}
+          </select>
+        </div>
+        <button type="submit" className="primary-btn settings-save-btn" disabled={!canEdit || creating}>
+          {t.createLedgerButton}
+        </button>
+      </form>
+
+      {toDelete && (
+        <Modal
+          title={fill(t.deleteLedgerTitle, { name: toDelete.name })}
+          onClose={() => {
+            setToDelete(null);
+            setTyped("");
+          }}
+          onConfirm={confirmDelete}
+          confirmLabel={t.deleteLedgerButton}
+          confirmVariant="danger"
+          busy={deleting}
+          confirmDisabled={typed !== toDelete.name}
+          t={t}
+        >
+          <p className="modal-text">{t.deleteLedgerText}</p>
+          <div className="settings-field" style={{ marginBottom: 0 }}>
+            <label htmlFor="delete-ledger-type">{fill(t.deleteLedgerTypeLabel, { name: toDelete.name })}</label>
+            <input
+              id="delete-ledger-type"
+              className="settings-input"
+              type="text"
+              value={typed}
+              disabled={deleting}
+              autoFocus
+              onChange={(e) => setTyped(e.target.value)}
+            />
+          </div>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 function Settings({
   state,
   isManager,
@@ -1463,6 +1779,9 @@ function Settings({
   onUpdatePhone,
   onAdvanceMonth,
   onResetLedger,
+  onCreateLedger,
+  onDeleteLedger,
+  ledgerId,
   themePreference,
   onThemePreferenceChange,
   lang,
@@ -1521,7 +1840,7 @@ function Settings({
           <button type="button" className="primary-btn settings-gate-btn" onClick={onSignIn}>
             {t.signInManager}
           </button>
-          <Link className="settings-home-link" to="/">
+          <Link className="settings-home-link" to={withLedgerParam("/", ledgerId)}>
             {t.backToHome}
           </Link>
         </section>
@@ -1562,7 +1881,7 @@ function Settings({
           label: monthLabelForLang(result.currentMonthLabel, lang),
         }),
       );
-      navigate("/");
+      navigate(withLedgerParam("/", ledgerId));
     }
   }
 
@@ -1579,7 +1898,7 @@ function Settings({
     if (ok) {
       setShowReset(false);
       showToast(t.resetDone);
-      navigate("/");
+      navigate(withLedgerParam("/", ledgerId));
     }
   }
 
@@ -1597,6 +1916,16 @@ function Settings({
       <LanguageSettingsSection lang={lang} onLangChange={onLangChange} t={t} />
 
       <div className="settings-grid">
+        <LedgersSection
+          ledgerId={ledgerId}
+          canEdit={canEdit}
+          lang={lang}
+          t={t}
+          showToast={showToast}
+          onCreateLedger={onCreateLedger}
+          onDeleteLedger={onDeleteLedger}
+        />
+
         <section className="card settings-card settings-area-data">
           <h3 className="settings-section-title">{t.ledgerDetailsTitle}</h3>
           <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} lang={lang} t={t} />
@@ -1714,6 +2043,7 @@ function Settings({
         <BackupSection
           state={state}
           canEdit={canEdit}
+          ledgerId={ledgerId}
           t={t}
           showToast={showToast}
           onRestore={(backup, _filename) => {
@@ -1728,7 +2058,7 @@ function Settings({
               fill(t.restoreBackupConfirm, {}) + "\n\n" +
               fill(t.restoreBackupConfirmDetails, { date: backupDate, month: backupMonth, count: backupCount })
             )) {
-              return restoreLedger(backup.ledger);
+              return restoreLedger(backup, ledgerId);
             }
             return false;
           }}
@@ -1749,7 +2079,7 @@ function Settings({
       )}
 
       {qrMember && (
-        <QrModal member={qrMember} onClose={() => setQrMember(null)} t={t} />
+        <QrModal member={qrMember} ledgerId={ledgerId} onClose={() => setQrMember(null)} t={t} />
       )}
 
       {memberToDelete && (
@@ -1842,7 +2172,8 @@ function Settings({
 
 export default function App() {
   const theme = useTheme();
-  const [cachedLedger] = useState(() => loadCachedLedger());
+  const [ledgerId, setLedgerId] = useState(readLedgerIdFromHash);
+  const [cachedLedger] = useState(() => loadCachedLedger(readLedgerIdFromHash()));
   const [state, setState] = useState(() =>
     cachedLedger ? { ...cachedLedger, needsSetup: false } : null,
   );
@@ -1971,11 +2302,44 @@ export default function App() {
     };
   }, []);
 
-  // Ledger subscription: the document in Firestore is the source of truth.
+  // Keep the selected ledger in sync with the ?l= hash param so internal
+  // navigation to another ledger resubscribes to that document.
   useEffect(() => {
+    function onHashChange() {
+      setLedgerId(readLedgerIdFromHash());
+    }
+    window.addEventListener("hashchange", onHashChange);
+    window.addEventListener("popstate", onHashChange);
+    return () => {
+      window.removeEventListener("hashchange", onHashChange);
+      window.removeEventListener("popstate", onHashChange);
+    };
+  }, []);
+
+  const subscribedLedgerRef = useRef(ledgerId);
+
+  // Ledger subscription: the document in Firestore is the source of truth.
+  // Layout effect so a ledger switch unsubscribes/resubscribes and resets
+  // to the selected ledger's cache (or loading) before the next paint —
+  // the previous ledger's data is never painted under the new ledger.
+  useLayoutEffect(() => {
+    if (subscribedLedgerRef.current !== ledgerId) {
+      subscribedLedgerRef.current = ledgerId;
+      const cachedForLedger = loadCachedLedger(ledgerId);
+      setState(cachedForLedger ? { ...cachedForLedger, needsSetup: false } : null);
+      setFromCache(Boolean(cachedForLedger));
+      setLoading(!cachedForLedger);
+      setLoadError(false);
+    }
+    // Callbacks from a previous ledger's subscription must never overwrite
+    // the newly selected ledger's state after a switch.
+    let active = true;
     function showCachedOrError() {
-      const cached = loadCachedLedger();
+      if (!active) return;
+      const cached = loadCachedLedger(ledgerId);
       if (!cached) {
+        setState(null);
+        setFromCache(false);
         setLoadError(true);
         setLoading(false);
         return;
@@ -1989,8 +2353,18 @@ export default function App() {
     try {
       unsub = subscribeLedger(
         (data) => {
+          if (!active) return;
+          // A missing non-family ledger shows the error/empty state,
+          // never the family demo seed.
+          if (data.needsSetup && normalizeLedgerId(ledgerId) !== "family") {
+            setState(null);
+            setFromCache(false);
+            setLoadError(true);
+            setLoading(false);
+            return;
+          }
           // Never replace a cached real ledger with the demo seed.
-          if (data.needsSetup && loadCachedLedger()) {
+          if (data.needsSetup && loadCachedLedger(ledgerId)) {
             showCachedOrError();
             return;
           }
@@ -2002,14 +2376,16 @@ export default function App() {
         () => {
           showCachedOrError();
         },
+        ledgerId,
       );
     } catch {
       showCachedOrError();
     }
     return () => {
+      active = false;
       if (unsub) unsub();
     };
-  }, [retryNonce]);
+  }, [retryNonce, ledgerId]);
 
   function handleRetry() {
     setLoading(true);
@@ -2023,11 +2399,11 @@ export default function App() {
       setUser(u || null);
       setAuthReady(true);
       if (u && u.email === MANAGER_EMAIL) {
-        ensureSeeded().catch(() => showToast(t.writeError));
+        ensureSeeded(ledgerId).catch(() => showToast(t.writeError));
       }
     });
     return unsub;
-  }, [showToast, t]);
+  }, [showToast, t, ledgerId]);
 
   const isManager = Boolean(user && user.email === MANAGER_EMAIL);
   const canEdit = isManager && online && !fromCache;
@@ -2058,7 +2434,7 @@ export default function App() {
   async function handleRecordPayment(id, amount) {
     if (!canEdit) return false;
     try {
-      await recordPayment(id, amount);
+      await recordPayment(id, amount, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2073,7 +2449,7 @@ export default function App() {
       return false;
     }
     try {
-      const ok = await updateMemberPhone(id, phone);
+      const ok = await updateMemberPhone(id, phone, ledgerId);
       if (!ok) showToast(t.phoneInvalid);
       return ok;
     } catch {
@@ -2085,7 +2461,7 @@ export default function App() {
   async function handleAdd(name) {
     if (!canEdit) return false;
     try {
-      await addMember(name);
+      await addMember(name, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2096,7 +2472,7 @@ export default function App() {
   async function handleUpdateSettings(data) {
     if (!canEdit) return false;
     try {
-      await updateSettings(data);
+      await updateSettings(data, ledgerId);
       showToast(t.savedData);
       return true;
     } catch {
@@ -2108,7 +2484,7 @@ export default function App() {
   async function handleRenameMember(id, name) {
     if (!canEdit) return false;
     try {
-      await renameMember(id, name);
+      await renameMember(id, name, ledgerId);
       showToast(t.savedName);
       return true;
     } catch {
@@ -2120,7 +2496,7 @@ export default function App() {
   async function handleMoveMember(id, direction) {
     if (!canEdit) return false;
     try {
-      await moveMember(id, direction);
+      await moveMember(id, direction, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2131,7 +2507,7 @@ export default function App() {
   async function handleDeleteMember(id) {
     if (!canEdit) return false;
     try {
-      await deleteMember(id);
+      await deleteMember(id, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2142,7 +2518,7 @@ export default function App() {
   async function handleSetPaid(id, paid) {
     if (!canEdit) return false;
     try {
-      await setPaid(id, paid);
+      await setPaid(id, paid, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2153,7 +2529,7 @@ export default function App() {
   async function handleSetPaidForMonth(month, memberId, paid) {
     if (!canEdit) return false;
     try {
-      await setPaidForMonth(month, memberId, paid);
+      await setPaidForMonth(month, memberId, paid, ledgerId);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2164,7 +2540,7 @@ export default function App() {
   async function handleAdvanceMonth() {
     if (!canEdit) return null;
     try {
-      return await advanceMonth();
+      return await advanceMonth(ledgerId);
     } catch {
       showToast(t.writeError);
       return null;
@@ -2174,7 +2550,32 @@ export default function App() {
   async function handleResetLedger(startLabel) {
     if (!canEdit) return false;
     try {
-      await resetLedger(startLabel);
+      await resetLedger(startLabel, ledgerId);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleCreateLedger(data) {
+    if (!canEdit) return null;
+    try {
+      const id = await createLedger(data);
+      showToast(t.ledgerCreated);
+      return id;
+    } catch {
+      showToast(t.writeError);
+      return null;
+    }
+  }
+
+  async function handleDeleteLedger(id) {
+    if (!canEdit) return false;
+    if (id === ledgerId) return false;
+    try {
+      await deleteLedger(id);
+      showToast(t.ledgerDeleted);
       return true;
     } catch {
       showToast(t.writeError);
@@ -2183,12 +2584,12 @@ export default function App() {
   }
 
   function handleShareRoot() {
-    shareOrCopy(rootLink(), t.copyLedgerLink, showToast, t.writeError);
+    shareOrCopy(rootLink(ledgerId), t.copyLedgerLink, showToast, t.writeError);
   }
 
   function handleShareMember(member) {
     shareOrCopy(
-      memberLink(member.id),
+      memberLink(member.id, ledgerId),
       fill(t.copyMemberLink, { name: member.name }),
       showToast,
       t.writeError,
@@ -2260,6 +2661,7 @@ export default function App() {
   } else {
     content = (
       <HashRouter>
+        <LedgerIdSync onLedgerIdChange={setLedgerId} />
         <Routes>
           <Route
             path="/"
@@ -2276,6 +2678,7 @@ export default function App() {
                 lang={lang}
                 t={t}
                 installCard={installCard}
+                ledgerId={ledgerId}
               />
             }
           />
@@ -2290,6 +2693,7 @@ export default function App() {
                 headerProps={headerProps}
                 onAdd={handleAdd}
                 onShareMember={handleShareMember}
+                ledgerId={ledgerId}
                 lang={lang}
                 t={t}
               />
@@ -2314,6 +2718,7 @@ export default function App() {
             path="/settings"
             element={
               <Settings
+                key={ledgerId}
                 state={state}
                 isManager={isManager}
                 canEdit={canEdit}
@@ -2332,6 +2737,9 @@ export default function App() {
                 onUpdatePhone={handleUpdatePhone}
                 onAdvanceMonth={handleAdvanceMonth}
                 onResetLedger={handleResetLedger}
+                onCreateLedger={handleCreateLedger}
+                onDeleteLedger={handleDeleteLedger}
+                ledgerId={ledgerId}
                 themePreference={theme.preference}
                 onThemePreferenceChange={theme.setPreference}
                 lang={lang}
@@ -2380,6 +2788,7 @@ export default function App() {
                 lang={lang}
                 t={t}
                 installCard={installCard}
+                ledgerId={ledgerId}
               />
             }
           />

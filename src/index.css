@@ -547,6 +547,21 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 }
 .chart-month { font-size: 11px; color: var(--muted); white-space: nowrap; }
 
+/* Multiple ledgers (Settings) + header switcher */
+.ledger-switch-link { text-decoration: none; display: inline-flex; align-items: center; }
+.ledgers-list { display: flex; flex-direction: column; }
+.ledger-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; }
+.ledger-row + .ledger-row { border-top: 1px solid var(--line); }
+.ledger-row-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ledger-row-name { font-weight: 600; font-size: 16px; overflow-wrap: break-word; }
+.ledger-row-actions { display: inline-flex; gap: 8px; flex-shrink: 0; }
+.ledger-open-btn { min-height: 44px; }
+.ledger-delete-btn { width: auto; min-height: 44px; padding: 0 18px; }
+.ledger-current-badge { min-height: 36px; font-size: 13px; flex-shrink: 0; }
+.ledger-row-current-row .ledger-row-name { color: var(--primary-dark); }
+.ledger-create-title { margin: 20px 0 12px; font-size: 17px; }
+.ledger-list-error { display: flex; flex-direction: column; align-items: center; gap: 10px; }
+
 /* QR + phone (Settings) */
 .qr-btn {
   min-width: 44px;
@@ -1447,12 +1462,14 @@ select.settings-input { cursor: pointer; }
     gap: 24px;
     align-items: start;
     grid-template-areas:
+      "ledgers ledgers"
       "data members"
       "pay members"
       "advance advance"
       "reset reset";
   }
 
+  .settings-area-ledgers { grid-area: ledgers; }
   .settings-area-data { grid-area: data; }
   .settings-area-members { grid-area: members; }
   .settings-area-pay { grid-area: pay; }

@@ -6,9 +6,12 @@
 
 import {
   doc,
-  onSnapshot,
+  collection,
   getDoc,
+  getDocs,
   setDoc,
+  deleteDoc,
+  onSnapshot,
   runTransaction,
 } from "firebase/firestore";
 import {
@@ -19,7 +22,20 @@ import {
 } from "firebase/auth";
 import { db, auth } from "./firebase";
 
-const ledgerRef = doc(db, "ledgers", "family");
+export const DEFAULT_LEDGER_ID = "family";
+
+// A ledger id is lowercase letters/digits/dashes starting alphanumeric.
+// Anything missing or invalid falls back to the family ledger, so every
+// pre-existing family link (with no l= param) keeps working unchanged.
+export function normalizeLedgerId(id) {
+  if (typeof id !== "string") return DEFAULT_LEDGER_ID;
+  const clean = id.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9-]*$/.test(clean) ? clean : DEFAULT_LEDGER_ID;
+}
+
+export function ledgerRefFor(ledgerId = DEFAULT_LEDGER_ID) {
+  return doc(db, "ledgers", normalizeLedgerId(ledgerId));
+}
 
 export const MANAGER_EMAIL = "ahmedsamiiv@gmail.com";
 
@@ -76,18 +92,30 @@ function seedState() {
 
 const LAST_LEDGER_KEY = "gameya-last-ledger";
 
-function cacheLedger(ledger) {
+function cacheKeyFor(ledgerId) {
+  return `gameya-last-ledger-${normalizeLedgerId(ledgerId)}`;
+}
+
+function cacheLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
   try {
-    localStorage.setItem(LAST_LEDGER_KEY, JSON.stringify(ledger));
+    const raw = JSON.stringify(ledger);
+    localStorage.setItem(cacheKeyFor(ledgerId), raw);
+    // The family ledger also keeps the legacy key, so older builds and
+    // the read fallback below keep seeing the same cached snapshot.
+    if (normalizeLedgerId(ledgerId) === DEFAULT_LEDGER_ID) {
+      localStorage.setItem(LAST_LEDGER_KEY, raw);
+    }
   } catch {
     // Storage failure must never break the app.
   }
 }
 
 // Last real ledger snapshot from localStorage, or null when missing/invalid.
-export function loadCachedLedger() {
+export function loadCachedLedger(ledgerId = DEFAULT_LEDGER_ID) {
   try {
-    const raw = localStorage.getItem(LAST_LEDGER_KEY);
+    const id = normalizeLedgerId(ledgerId);
+    let raw = localStorage.getItem(cacheKeyFor(id));
+    if (!raw && id === DEFAULT_LEDGER_ID) raw = localStorage.getItem(LAST_LEDGER_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (
@@ -108,15 +136,16 @@ export function loadCachedLedger() {
 // onData receives the seed state with needsSetup: true (demo data) and
 // nothing is written — visitors never create the document. Every real
 // snapshot is also cached locally for offline viewing.
-export function subscribeLedger(onData, onError) {
+export function subscribeLedger(onData, onError, ledgerId = DEFAULT_LEDGER_ID) {
+  const id = normalizeLedgerId(ledgerId);
   return onSnapshot(
-    ledgerRef,
+    ledgerRefFor(id),
     (snap) => {
       if (!snap.exists()) {
         onData({ ...seedState(), needsSetup: true });
       } else {
         const data = snap.data();
-        cacheLedger(data);
+        cacheLedger(data, id);
         onData({ ...data, needsSetup: false });
       }
     },
@@ -126,12 +155,15 @@ export function subscribeLedger(onData, onError) {
   );
 }
 
-// Called only after the manager signs in. Creates the document with the
-// seed state if it still does not exist.
-export async function ensureSeeded() {
-  const snap = await getDoc(ledgerRef);
+// Called only after the manager signs in. Creates the family document
+// with the seed state if it still does not exist. Other ledgers are
+// created explicitly through createLedger, never seeded from here.
+export async function ensureSeeded(ledgerId = DEFAULT_LEDGER_ID) {
+  if (normalizeLedgerId(ledgerId) !== DEFAULT_LEDGER_ID) return;
+  const ref = ledgerRefFor(DEFAULT_LEDGER_ID);
+  const snap = await getDoc(ref);
   if (!snap.exists()) {
-    await setDoc(ledgerRef, { ...seedState(), lastUpdated: Date.now() });
+    await setDoc(ref, { ...seedState(), lastUpdated: Date.now() });
   }
 }
 
@@ -202,22 +234,30 @@ function logEntry(action, extra = {}) {
 // two quick writes cannot read the same old copy and overwrite each other.
 // The mutator changes the given state and returns the fields to save,
 // or null when there is nothing to save.
-async function mutateLedger(mutator) {
+async function mutateLedger(mutator, ledgerId = DEFAULT_LEDGER_ID, { allowCreate = false } = {}) {
+  const id = normalizeLedgerId(ledgerId);
+  const ref = ledgerRefFor(id);
   return runTransaction(db, async (tx) => {
-    const snap = await tx.get(ledgerRef);
+    const snap = await tx.get(ref);
     const exists = snap.exists();
+    // The family ledger keeps its legacy create-from-seed behavior.
+    // A missing non-family ledger is never silently seeded with family
+    // demo data; only an explicit restore may create it.
+    if (!exists && id !== DEFAULT_LEDGER_ID && !allowCreate) {
+      throw new Error("الدفتر مش موجود");
+    }
     const state = exists ? snap.data() : seedState();
     const updates = mutator(state);
     if (!updates) return;
     if (exists) {
-      tx.update(ledgerRef, { ...updates, lastUpdated: Date.now() });
+      tx.update(ref, { ...updates, lastUpdated: Date.now() });
     } else {
-      tx.set(ledgerRef, { ...state, ...updates, lastUpdated: Date.now() });
+      tx.set(ref, { ...state, ...updates, lastUpdated: Date.now() });
     }
   });
 }
 
-export async function markPaid(memberId) {
+export async function markPaid(memberId, ledgerId = DEFAULT_LEDGER_ID) {
   await mutateLedger((state) => {
     const month = state.currentMonth;
     if (!state.payments) state.payments = {};
@@ -236,13 +276,13 @@ export async function markPaid(memberId) {
       payments: state.payments,
       log: withLog(state, logEntry("pay", { memberId, month, amount: state.monthlyAmount })),
     };
-  });
+  }, ledgerId);
 }
 
 // Record an entered amount on top of what is already paid this month.
 // The total is capped at the monthlyAmount; reaching it stores legacy
 // true, anything less stores { amount } (a partial payment).
-export async function recordPayment(memberId, enteredAmount) {
+export async function recordPayment(memberId, enteredAmount, ledgerId = DEFAULT_LEDGER_ID) {
   const entered = Number(enteredAmount);
   if (!Number.isFinite(entered) || entered <= 0) return false;
   let outcome = false;
@@ -272,11 +312,11 @@ export async function recordPayment(memberId, enteredAmount) {
         logEntry(full ? "pay" : "partial", { memberId, month, amount: added }),
       ),
     };
-  });
+  }, ledgerId);
   return outcome;
 }
 
-export async function addMember(name) {
+export async function addMember(name, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = name.trim();
   if (!cleanName) return;
 
@@ -294,7 +334,7 @@ export async function addMember(name) {
       payments: state.payments,
       log: withLog(state, logEntry("member-add", { memberId: newId })),
     };
-  });
+  }, ledgerId);
 }
 
 function clearStatusNotes(members) {
@@ -312,7 +352,7 @@ export async function updateSettings({
   dueMode,
   dueDay,
   dueDate,
-}) {
+}, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
   const month = Number(currentMonth);
@@ -377,10 +417,10 @@ export async function updateSettings({
       dueDate: cleanDueDate,
       log: withLog(state, logEntry("settings", { month })),
     };
-  });
+  }, ledgerId);
 }
 
-export async function renameMember(id, name) {
+export async function renameMember(id, name, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   if (!cleanName) throw new Error("اسم العضو ناقص");
   await mutateLedger((state) => {
@@ -388,11 +428,11 @@ export async function renameMember(id, name) {
     if (!member) throw new Error("العضو مش موجود");
     member.name = cleanName;
     return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
-  });
+  }, ledgerId);
 }
 
 // Set or clear a member's optional phone. Empty clears it.
-export async function updateMemberPhone(id, phone) {
+export async function updateMemberPhone(id, phone, ledgerId = DEFAULT_LEDGER_ID) {
   const clean = typeof phone === "string" ? phone.trim() : "";
   if (!isValidPhoneInput(clean)) return false;
   await mutateLedger((state) => {
@@ -401,13 +441,13 @@ export async function updateMemberPhone(id, phone) {
     if (clean) member.phone = clean;
     else delete member.phone;
     return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
-  });
+  }, ledgerId);
   return true;
 }
 
 // direction: "up" moves the member one turn earlier, "down" one turn
 // later. Numeric -1 / 1 are accepted too.
-export async function moveMember(id, direction) {
+export async function moveMember(id, direction, ledgerId = DEFAULT_LEDGER_ID) {
   let delta = 0;
   if (direction === "up" || direction === "prev" || direction === -1) {
     delta = -1;
@@ -426,10 +466,10 @@ export async function moveMember(id, direction) {
     const [member] = state.members.splice(index, 1);
     state.members.splice(target, 0, member);
     return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
-  });
+  }, ledgerId);
 }
 
-export async function deleteMember(id) {
+export async function deleteMember(id, ledgerId = DEFAULT_LEDGER_ID) {
   await mutateLedger((state) => {
     const index = state.members.findIndex((m) => m.id === id);
     if (index === -1) throw new Error("العضو مش موجود");
@@ -454,12 +494,12 @@ export async function deleteMember(id) {
       currentMonth,
       log: withLog(state, logEntry("member-delete", { memberId: id })),
     };
-  });
+  }, ledgerId);
 }
 
 // Toggle the member's payment for the current month. Paying clears the
 // member's status note/tone (like markPaid); unpaying clears nothing else.
-export async function setPaid(id, paid) {
+export async function setPaid(id, paid, ledgerId = DEFAULT_LEDGER_ID) {
   await mutateLedger((state) => {
     const member = state.members.find((m) => m.id === id);
     if (!member) throw new Error("العضو مش موجود");
@@ -485,12 +525,12 @@ export async function setPaid(id, paid) {
         }),
       ),
     };
-  });
+  }, ledgerId);
 }
 
 // Toggle a member's payment for a past month (used by the history section
 // on the schedule screen, where the manager backfills old months).
-export async function setPaidForMonth(month, memberId, paid) {
+export async function setPaidForMonth(month, memberId, paid, ledgerId = DEFAULT_LEDGER_ID) {
   await mutateLedger((state) => {
     if (
       !Number.isInteger(month) ||
@@ -519,10 +559,10 @@ export async function setPaidForMonth(month, memberId, paid) {
         }),
       ),
     };
-  });
+  }, ledgerId);
 }
 
-export async function advanceMonth() {
+export async function advanceMonth(ledgerId = DEFAULT_LEDGER_ID) {
   let result;
   await mutateLedger((state) => {
     if (state.currentMonth >= state.members.length) {
@@ -544,11 +584,11 @@ export async function advanceMonth() {
       dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
       log: withLog(state, logEntry("advance", { month: nextMonth })),
     };
-  });
+  }, ledgerId);
   return result;
 }
 
-export async function resetLedger(startLabel) {
+export async function resetLedger(startLabel, ledgerId = DEFAULT_LEDGER_ID) {
   if (!ARABIC_MONTHS.includes(startLabel)) {
     throw new Error("اسم شهر البداية غير صالح");
   }
@@ -564,7 +604,7 @@ export async function resetLedger(startLabel) {
       dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
       log: withLog(state, logEntry("settings", { month: 1 })),
     };
-  });
+  }, ledgerId);
   return { currentMonth: 1, currentMonthLabel: startLabel };
 }
 
@@ -596,10 +636,11 @@ export function formatMoney(amount) {
 
 // Backup and restore ledger. Takes the ledger state explicitly (it used
 // to read a free `state` variable that did not exist in this scope).
-export function exportBackup(state) {
+export function exportBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
   const exportedAt = new Date().toISOString();
   return {
     exportedAt,
+    ledgerId: normalizeLedgerId(ledgerId),
     ledger: {
       name: state.name,
       monthlyAmount: state.monthlyAmount,
@@ -615,18 +656,17 @@ export function exportBackup(state) {
   };
 }
 
-export async function restoreLedger(ledger) {
-  // Strict validation
-  if (
-    !ledger ||
-    typeof ledger !== "object" ||
-    !ledger.ledger ||
-    typeof ledger.ledger !== "object"
-  ) {
+export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
+  // Strict validation. Accepts both the full backup file ({ledger: ...})
+  // and the bare ledger object. Whatever id the backup came from, the
+  // content is written into the currently selected ledger doc, which
+  // keeps its own id.
+  if (!ledger || typeof ledger !== "object") {
     return false;
   }
 
-  const { ledger: ledgerData } = ledger;
+  const ledgerData =
+    ledger.ledger && typeof ledger.ledger === "object" ? ledger.ledger : ledger;
   if (
     !ledgerData.name ||
     typeof ledgerData.name !== "string" ||
@@ -671,7 +711,114 @@ export async function restoreLedger(ledger) {
       payments: ledgerData.payments,
       log: restoredLog.slice(-200),
     };
-  });
+  }, ledgerId, { allowCreate: true });
 
   return true;
+}
+
+// --- Multiple ledgers ------------------------------------------------------
+
+function generatedLedgerId(name) {
+  const slug = String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 24)
+    .replace(/-+$/g, "");
+  const base = slug || "ledger";
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `${base}-${rand}`;
+}
+
+// Every doc in the ledgers collection: id, name, members count and the
+// current month. Throws when the rules do not allow listing yet; the UI
+// shows a graceful error state in that case.
+export async function listLedgers() {
+  const snap = await getDocs(collection(db, "ledgers"));
+  const ledgers = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      name: typeof data.name === "string" && data.name ? data.name : d.id,
+      membersCount: Array.isArray(data.members) ? data.members.length : 0,
+      currentMonth: typeof data.currentMonth === "number" ? data.currentMonth : 1,
+      currentMonthLabel:
+        typeof data.currentMonthLabel === "string" ? data.currentMonthLabel : "",
+    };
+  });
+  ledgers.sort((a, b) => {
+    if (a.id === DEFAULT_LEDGER_ID) return -1;
+    if (b.id === DEFAULT_LEDGER_ID) return 1;
+    return a.name.localeCompare(b.name);
+  });
+  return ledgers;
+}
+
+// Parse a members-count input: Arabic-Indic (٠-٩) and Persian (۰-۹)
+// digits are converted to ASCII first, so the count is the same no
+// matter which keyboard/layout produced it. Returns null when invalid.
+export function parseLedgerMembersCount(value) {
+  const ascii = String(value ?? "")
+    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .trim();
+  if (ascii === "") return null;
+  const n = Number(ascii);
+  return Number.isInteger(n) && n >= 2 && n <= 30 ? n : null;
+}
+
+// Validate then create a new ledger doc with seeded members عضو 1..N.
+// Returns the generated id. Throws before writing anything when invalid
+// or when no unique id could be found.
+export async function createLedger({ name, monthlyAmount, membersCount, firstMonthLabel }) {
+  const cleanName = typeof name === "string" ? name.trim() : "";
+  if (!cleanName) throw new Error("اسم الدفتر ناقص");
+  const amount = Number(monthlyAmount);
+  if (!Number.isFinite(amount) || amount < 1) throw new Error("المبلغ غير صالح");
+  const count = parseLedgerMembersCount(membersCount);
+  if (count === null) {
+    throw new Error("عدد الأعضاء غير صالح");
+  }
+  if (!ARABIC_MONTHS.includes(firstMonthLabel)) throw new Error("اسم الشهر غير صالح");
+
+  const members = [];
+  for (let i = 1; i <= count; i += 1) {
+    members.push({ id: `m${i}`, name: `عضو ${i}` });
+  }
+  if (members.length !== count) throw new Error("عدد الأعضاء غير صالح");
+  const docData = {
+    name: cleanName,
+    monthlyAmount: amount,
+    currentMonth: 1,
+    currentMonthLabel: firstMonthLabel,
+    dueMode: "none",
+    dueDay: null,
+    dueDate: null,
+    lastUpdated: Date.now(),
+    members,
+    payments: {},
+    log: [],
+  };
+
+  for (let attempt = 0; attempt < 10; attempt += 1) {
+    const id = generatedLedgerId(cleanName);
+    if (id === DEFAULT_LEDGER_ID) continue;
+    const ref = ledgerRefFor(id);
+    const existing = await getDoc(ref);
+    if (existing.exists()) continue;
+    await setDoc(ref, docData);
+    // Post-write guard: re-read the created doc and verify it really
+    // holds the requested number of members before reporting success.
+    const verifySnap = await getDoc(ref);
+    const actualCount = verifySnap.exists()
+      ? verifySnap.data().members?.length
+      : undefined;
+    if (actualCount !== count) throw new Error("عدد الأعضاء غير صالح");
+    return id;
+  }
+  throw new Error("تعذّر إنشاء الدفتر");
+}
+
+export async function deleteLedger(ledgerId) {
+  await deleteDoc(ledgerRefFor(ledgerId));
 }

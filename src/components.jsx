@@ -9,6 +9,7 @@ import {
   formatMoney,
   ARABIC_MONTHS,
   exportBackup,
+  normalizeLedgerId,
 } from "./data/store";
 import { monthLabelForLang } from "./i18n";
 import { dueInfo } from "./due";
@@ -124,6 +125,9 @@ export function Header({
   t,
   onToggleLang,
 }) {
+  const [params] = useSearchParams();
+  const ledgerId = normalizeLedgerId(params.get("l"));
+  const ledgerQuery = ledgerId !== "family" ? `?l=${ledgerId}` : "";
   return (
     <header className="top-head">
       <div className="top-row">
@@ -170,11 +174,17 @@ export function Header({
           <>
             <span className="manager-pill">{t.managerPill}</span>
             <NavLink
-              to="/settings"
+              to={`/settings${ledgerQuery}`}
               className="icon-btn gear-link"
               aria-label={t.managerSettings}
             >
               <GearIcon />
+            </NavLink>
+            <NavLink
+              to={`/settings${ledgerQuery ? `${ledgerQuery}&section=ledgers` : "?section=ledgers"}`}
+              className="signout-btn ledger-switch-link"
+            >
+              {t.myLedgersTitle}
             </NavLink>
             <button type="button" className="signout-btn" onClick={onSignOut}>
               {t.signOut}
@@ -195,13 +205,13 @@ export function Header({
       </div>
 
       <nav className="tabs" aria-label={t.mainNavAria}>
-        <NavLink to="/" end className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
+        <NavLink to={`/${ledgerQuery}`} end className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
           {t.tabThisMonth}
         </NavLink>
-        <NavLink to="/members" className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
+        <NavLink to={`/members${ledgerQuery}`} className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
           {t.tabMembers}
         </NavLink>
-        <NavLink to="/schedule" className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
+        <NavLink to={`/schedule${ledgerQuery}`} className={({ isActive }) => "tab" + (isActive ? " active" : "")}>
           {t.tabSchedule}
         </NavLink>
       </nav>
@@ -342,11 +352,11 @@ export function useCountUp(target, duration = 700) {
 
 // --- Backup/Restore/Print Section in Settings ---
 
-export function BackupSection({ state, canEdit, t, showToast, onRestore }) {
+export function BackupSection({ state, canEdit, ledgerId, t, showToast, onRestore }) {
   const [fileInputRef, setFileInputRef] = useState(null);
 
   function handleDownload() {
-    const backup = exportBackup(state);
+    const backup = exportBackup(state, ledgerId);
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -367,7 +377,7 @@ export function BackupSection({ state, canEdit, t, showToast, onRestore }) {
     reader.onload = (event) => {
       try {
         const backup = JSON.parse(event.target.result);
-        if (onRestore(backup, _)) {
+        if (onRestore(backup, file.name)) {
           showToast(t.restoreBackupSuccess);
         } else {
           showToast(t.restoreBackupFileInvalid);
@@ -602,6 +612,8 @@ export function MemberProfile({ state, lang, t }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("id");
+  const ledgerId = normalizeLedgerId(params.get("l"));
+  const membersLink = ledgerId !== "family" ? `/members?l=${ledgerId}` : "/members";
   const member = wanted ? state.members.find((m) => m.id === wanted) : null;
   const month = state.currentMonth;
   const myTurn = state.members.findIndex((m) => m.id === member?.id) + 1;
@@ -617,7 +629,7 @@ export function MemberProfile({ state, lang, t }) {
           </span>
         </header>
         <OfflineBanner online={true} fromCache={false} t={t} />
-        <Link className="settings-home-link profile-back-link" to="/members">
+        <Link className="settings-home-link profile-back-link" to={membersLink}>
           {t.backToMembers}
         </Link>
         <section className="card slip-card">

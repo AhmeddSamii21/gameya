@@ -491,6 +491,100 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .chip-paid { background: var(--paid-tint); color: var(--paid); }
 .chip-unpaid { background: var(--unpaid-tint); color: var(--unpaid); }
+.chip-partial { background: var(--offline-bg); color: var(--amber); }
+.member-partial-chip { margin-top: 6px; align-self: flex-start; min-height: 0; padding: 4px 12px; font-size: 13px; }
+/* Partial badge in the Members table: the status column alone is far too
+   narrow for "دفع جزئي · 1,500 ج", so the badge drops to its own full-width
+   row under the member (clear of the share button) instead of overflowing
+   and being clipped by the card. */
+.status-partial {
+  grid-column: 2 / -1;
+  grid-row: 2;
+  justify-self: start;
+  min-height: 0;
+  padding: 6px 12px;
+  font-size: 13px;
+  line-height: 1.35;
+  white-space: normal;
+}
+.toggle-partial { background: var(--offline-bg); color: var(--amber); }
+
+/* Collection chart (Home) */
+.chart-card { min-width: 0; }
+.chart-title { margin-bottom: 14px; }
+.chart-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-height: 150px;
+}
+.chart-col {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  height: 100%;
+}
+.chart-value { font-size: 10px; color: var(--muted); white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chart-track {
+  width: 100%;
+  max-width: 34px;
+  height: 110px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--primary-tint);
+  border-radius: 8px 8px 0 0;
+  overflow: hidden;
+}
+.chart-bar {
+  width: 100%;
+  background: linear-gradient(to top, var(--primary-dark), var(--primary));
+  border-radius: 8px 8px 0 0;
+  transition: height .5s ease;
+}
+.chart-month { font-size: 11px; color: var(--muted); white-space: nowrap; }
+
+/* QR + phone (Settings) */
+.qr-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: var(--primary-tint);
+  color: var(--primary-dark);
+  font-weight: 700;
+  font-size: 13px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.qr-card { align-items: center; text-align: center; }
+.qr-img { background: #FFFFFF; border-radius: 12px; max-width: 100%; height: auto; }
+
+/* Member settings rows wrap so the phone input sits on its own line */
+.member-setting-row { flex-wrap: wrap; }
+.member-phone-input {
+  flex: 1 1 100%;
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 8px 14px;
+  background: var(--input-bg);
+  color: var(--ink);
+  outline: none;
+  margin-top: 2px;
+}
+.member-phone-input:focus { border-color: var(--primary); }
+
+/* Audit log (Settings) */
+.audit-log-list { display: flex; flex-direction: column; }
+.audit-log-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; padding: 10px 0; }
+.audit-log-row + .audit-log-row { border-top: 1px solid var(--line); }
+.audit-log-text { font-weight: 600; font-size: 14px; }
+.audit-log-date { color: var(--muted); font-size: 12px; margin-inline-start: auto; }
 
 .card-table { padding: 8px 12px; overflow: hidden; }
 
@@ -498,6 +592,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   display: grid;
   grid-template-columns: 20px 1fr 60px 48px 44px;
   column-gap: 10px;
+  row-gap: 8px;
   align-items: center;
   padding: 10px 8px;
 }
@@ -1202,6 +1297,8 @@ select.settings-input { cursor: pointer; }
   cursor: pointer;
 }
 .danger-outline-btn:active { background: var(--unpaid-tint); }
+.payment-clear-btn { margin-top: 12px; }
+.payment-clear-btn:disabled { opacity: .6; cursor: wait; }
 
 /* Settings modals */
 .modal-overlay {

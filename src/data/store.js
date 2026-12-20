@@ -70,6 +70,7 @@ function seedState() {
     payments: {
       4: { m1: true, m2: true, m4: true, m6: true, m7: true, m8: true, m9: true },
     },
+    log: [],
   };
 }
 
@@ -134,6 +135,69 @@ export async function ensureSeeded() {
   }
 }
 
+// Amount actually paid for one payment entry: true (legacy full) counts
+// as the whole monthlyAmount, {amount} counts that amount (clamped to
+// 0..monthlyAmount), anything absent/invalid counts as 0.
+export function paidAmount(value, monthlyAmount) {
+  const monthly = Number(monthlyAmount) || 0;
+  if (value === true) return monthly;
+  if (value && typeof value === "object") {
+    const amount = Number(value.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    return monthly > 0 ? Math.min(amount, monthly) : amount;
+  }
+  return 0;
+}
+
+export function memberPaidAmount(state, memberId, month = state.currentMonth) {
+  return paidAmount(state.payments?.[month]?.[memberId], state.monthlyAmount);
+}
+
+// A member counts as paid only when the full instalment is covered.
+export function isPartialPaid(state, memberId, month = state.currentMonth) {
+  const amount = memberPaidAmount(state, memberId, month);
+  return amount > 0 && amount < (Number(state.monthlyAmount) || 0);
+}
+
+// --- Member phones -------------------------------------------------------
+// Empty is fine (means "no phone"); otherwise only digits, spaces, dashes
+// and one leading + are allowed, with 10-15 digits in total.
+export function isValidPhoneInput(phone) {
+  if (phone === undefined || phone === null) return true;
+  const clean = String(phone).trim();
+  if (clean === "") return true;
+  if (!/^\+?[\d\s-]+$/.test(clean)) return false;
+  const digits = clean.replace(/\D/g, "");
+  return digits.length >= 10 && digits.length <= 15;
+}
+
+// Digits only for wa.me: drop a leading 00 international prefix, or turn a
+// leading national 0 into Egypt's 20 country code.
+export function normalizePhone(phone) {
+  if (!phone) return "";
+  let digits = String(phone).replace(/\D/g, "");
+  if (digits.startsWith("00")) digits = digits.slice(2);
+  else if (digits.startsWith("0")) digits = "20" + digits.slice(1);
+  return digits;
+}
+
+// --- Audit log -----------------------------------------------------------
+function validLogEntries(log) {
+  if (!Array.isArray(log)) return [];
+  if (!log.every((e) => e && typeof e === "object" && !Array.isArray(e))) return [];
+  return log.slice(-200);
+}
+
+function withLog(state, entry) {
+  const log = validLogEntries(state.log);
+  log.push(entry);
+  return log.slice(-200);
+}
+
+function logEntry(action, extra = {}) {
+  return { at: new Date().toISOString(), action, ...extra };
+}
+
 // Write inside a transaction, so the read and the write below are atomic:
 // two quick writes cannot read the same old copy and overwrite each other.
 // The mutator changes the given state and returns the fields to save,
@@ -167,8 +231,49 @@ export async function markPaid(memberId) {
       delete member.statusTone;
     }
 
-    return { members: state.members, payments: state.payments };
+    return {
+      members: state.members,
+      payments: state.payments,
+      log: withLog(state, logEntry("pay", { memberId, month, amount: state.monthlyAmount })),
+    };
   });
+}
+
+// Record an entered amount on top of what is already paid this month.
+// The total is capped at the monthlyAmount; reaching it stores legacy
+// true, anything less stores { amount } (a partial payment).
+export async function recordPayment(memberId, enteredAmount) {
+  const entered = Number(enteredAmount);
+  if (!Number.isFinite(entered) || entered <= 0) return false;
+  let outcome = false;
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === memberId);
+    if (!member) throw new Error("العضو مش موجود");
+    const month = state.currentMonth;
+    const monthly = Number(state.monthlyAmount) || 0;
+    if (!state.payments) state.payments = {};
+    if (!state.payments[month]) state.payments[month] = {};
+    const already = paidAmount(state.payments[month][memberId], monthly);
+    let added = Math.min(entered, monthly - already);
+    if (added <= 0) return null;
+    const total = already + added;
+    const full = total >= monthly;
+    state.payments[month][memberId] = full ? true : { amount: total };
+    if (full) {
+      delete member.statusNote;
+      delete member.statusTone;
+    }
+    outcome = true;
+    return {
+      members: state.members,
+      payments: state.payments,
+      log: withLog(
+        state,
+        logEntry(full ? "pay" : "partial", { memberId, month, amount: added }),
+      ),
+    };
+  });
+  return outcome;
 }
 
 export async function addMember(name) {
@@ -181,9 +286,14 @@ export async function addMember(name) {
     let n = state.members.length + 1;
     while (used.has("m" + n)) n += 1;
 
-    state.members.push({ id: "m" + n, name: cleanName });
+    const newId = "m" + n;
+    state.members.push({ id: newId, name: cleanName });
 
-    return { members: state.members, payments: state.payments };
+    return {
+      members: state.members,
+      payments: state.payments,
+      log: withLog(state, logEntry("member-add", { memberId: newId })),
+    };
   });
 }
 
@@ -265,6 +375,7 @@ export async function updateSettings({
       dueMode: cleanDueMode,
       dueDay: cleanDueDay,
       dueDate: cleanDueDate,
+      log: withLog(state, logEntry("settings", { month })),
     };
   });
 }
@@ -276,8 +387,22 @@ export async function renameMember(id, name) {
     const member = state.members.find((m) => m.id === id);
     if (!member) throw new Error("العضو مش موجود");
     member.name = cleanName;
-    return { members: state.members };
+    return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
   });
+}
+
+// Set or clear a member's optional phone. Empty clears it.
+export async function updateMemberPhone(id, phone) {
+  const clean = typeof phone === "string" ? phone.trim() : "";
+  if (!isValidPhoneInput(clean)) return false;
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === id);
+    if (!member) throw new Error("العضو مش موجود");
+    if (clean) member.phone = clean;
+    else delete member.phone;
+    return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
+  });
+  return true;
 }
 
 // direction: "up" moves the member one turn earlier, "down" one turn
@@ -300,7 +425,7 @@ export async function moveMember(id, direction) {
     if (target < 0 || target >= state.members.length) return null;
     const [member] = state.members.splice(index, 1);
     state.members.splice(target, 0, member);
-    return { members: state.members };
+    return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
   });
 }
 
@@ -327,6 +452,7 @@ export async function deleteMember(id) {
       members: state.members,
       payments: state.payments || {},
       currentMonth,
+      log: withLog(state, logEntry("member-delete", { memberId: id })),
     };
   });
 }
@@ -350,6 +476,14 @@ export async function setPaid(id, paid) {
     return {
       members: state.members,
       payments: state.payments,
+      log: withLog(
+        state,
+        logEntry(paid ? "pay" : "undo", {
+          memberId: id,
+          month,
+          ...(paid ? { amount: state.monthlyAmount } : {}),
+        }),
+      ),
     };
   });
 }
@@ -374,7 +508,17 @@ export async function setPaidForMonth(month, memberId, paid) {
     } else {
       delete state.payments[month][memberId];
     }
-    return { payments: state.payments };
+    return {
+      payments: state.payments,
+      log: withLog(
+        state,
+        logEntry(paid ? "pay" : "undo", {
+          memberId,
+          month,
+          ...(paid ? { amount: state.monthlyAmount } : {}),
+        }),
+      ),
+    };
   });
 }
 
@@ -398,6 +542,7 @@ export async function advanceMonth() {
       dueMode: state.dueMode ?? "none",
       dueDay: state.dueDay ?? null,
       dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
+      log: withLog(state, logEntry("advance", { month: nextMonth })),
     };
   });
   return result;
@@ -417,6 +562,7 @@ export async function resetLedger(startLabel) {
       dueMode: state.dueMode ?? "none",
       dueDay: state.dueDay ?? null,
       dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
+      log: withLog(state, logEntry("settings", { month: 1 })),
     };
   });
   return { currentMonth: 1, currentMonthLabel: startLabel };
@@ -440,15 +586,17 @@ export function signOutManager() {
 
 // Small helpers used by several screens.
 export function isPaid(state, memberId, month = state.currentMonth) {
-  return Boolean(state.payments?.[month]?.[memberId]);
+  const monthly = Number(state.monthlyAmount) || 0;
+  return monthly > 0 && memberPaidAmount(state, memberId, month) >= monthly;
 }
 
 export function formatMoney(amount) {
   return amount.toLocaleString("en-US");
 }
 
-// Backup and restore ledger
-export function exportBackup() {
+// Backup and restore ledger. Takes the ledger state explicitly (it used
+// to read a free `state` variable that did not exist in this scope).
+export function exportBackup(state) {
   const exportedAt = new Date().toISOString();
   return {
     exportedAt,
@@ -462,6 +610,7 @@ export function exportBackup() {
       dueDate: state.dueDate,
       members: state.members,
       payments: state.payments,
+      log: validLogEntries(state.log),
     },
   };
 }
@@ -497,6 +646,18 @@ export async function restoreLedger(ledger) {
     return false;
   }
 
+  // Members keep any extra fields (status notes), but a phone only
+  // survives when it is a string.
+  const members = ledgerData.members.map((m) => {
+    const clean = { ...m };
+    if (typeof clean.phone !== "string") delete clean.phone;
+    return clean;
+  });
+  // Keep the backup's log only when it is an array of objects; anything
+  // else (or a missing log) becomes []. The restore itself is then logged.
+  const restoredLog = validLogEntries(ledgerData.log);
+  restoredLog.push(logEntry("restore", { month: ledgerData.currentMonth }));
+
   await mutateLedger((_state) => {
     return {
       name: ledgerData.name,
@@ -506,8 +667,9 @@ export async function restoreLedger(ledger) {
       dueMode: ledgerData.dueMode || "none",
       dueDay: ledgerData.dueDay || null,
       dueDate: ledgerData.dueDate || null,
-      members: ledgerData.members,
+      members,
       payments: ledgerData.payments,
+      log: restoredLog.slice(-200),
     };
   });
 

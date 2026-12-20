@@ -8,9 +8,12 @@ import {
   useSearchParams,
   useLocation,
 } from "react-router-dom";
+import QRCode from "qrcode";
 import {
   subscribeLedger,
-  markPaid,
+  recordPayment,
+  updateMemberPhone,
+  isValidPhoneInput,
   addMember,
   updateSettings,
   renameMember,
@@ -24,6 +27,8 @@ import {
   ARABIC_MONTHS,
   getNextMonthLabel,
   isPaid,
+  isPartialPaid,
+  memberPaidAmount,
   formatMoney,
   loadCachedLedger,
   subscribeAuth,
@@ -60,6 +65,8 @@ import {
   BackupSection,
   PrintSummarySection,
   StatsCard,
+  CollectionChart,
+  AuditLogSection,
   MemberProfile,
 } from "./components";
 
@@ -221,19 +228,25 @@ function InstallCard({ visible, ios, onInstall, onDismiss, t }) {
 
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCache, lang, t, installCard }) {
+function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard }) {
   const location = useLocation();
+  const [payingMember, setPayingMember] = useState(null);
   const month = state.currentMonth;
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
   const info = dueInfo(state, lang);
   const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
 
-  // Count-up animations
+  // Count-up animations. Collected/remaining are money sums, so partial
+  // payments count for the part they cover; the stamp counts full pays.
+  const collectedThisMonth = state.members.reduce(
+    (sum, m) => sum + memberPaidAmount(state, m.id, month),
+    0,
+  );
   const paidCount = useCountUp(state.members.filter((m) => isPaid(state, m.id, month)).length);
   const totalAmount = useCountUp(state.members.length * amount);
-  const collectedAmount = useCountUp(state.members.filter((m) => isPaid(state, m.id, month)).length * amount);
-  const remainingAmount = useCountUp((state.members.length - state.members.filter((m) => isPaid(state, m.id, month)).length) * amount);
+  const collectedAmount = useCountUp(collectedThisMonth);
+  const remainingAmount = useCountUp(state.members.length * amount - collectedThisMonth);
 
   return (
     <div className="page page-home page-enter" key={location.pathname}>
@@ -251,6 +264,8 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
       )}
 
       <StatsCard state={state} t={t} />
+
+      <CollectionChart state={state} t={t} />
 
       <div className="home-grid">
         <section className="card">
@@ -285,7 +300,7 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
                aria-valuemax={state.members.length}
                aria-label={t.progressAria}>
             <div className="progress-fill"
-                 style={{ width: `${(paidCount / state.members.length) * 100}%` }} />
+                 style={{ width: `${state.members.length * amount > 0 ? Math.min(100, (collectedThisMonth / (state.members.length * amount)) * 100) : 0}%` }} />
           </div>
 
           {info && <p className="small-muted">{info.label}</p>}
@@ -306,10 +321,15 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
                   key={member.id}
                   member={member}
                   amountLabel={amountLabel(amount)}
-                  onPay={onPay}
+                  onPay={setPayingMember}
                   canEdit={canEdit}
                   info={info}
                   remindText={buildReminderText(state, member, info, memberLink(member.id), lang)}
+                  partialRemaining={
+                    isPartialPaid(state, member.id, month)
+                      ? amount - memberPaidAmount(state, member.id, month)
+                      : 0
+                  }
                   t={t}
                 />
               ))
@@ -323,6 +343,17 @@ function Home({ state, canEdit, headerProps, onPay, onShareRoot, online, fromCac
         icon={<ShareIcon />}
         onClick={onShareRoot}
       />
+
+      {payingMember && (
+        <PaymentModal
+          member={payingMember}
+          state={state}
+          onClose={() => setPayingMember(null)}
+          onConfirm={onRecordPayment}
+          onClear={onClearPayment}
+          t={t}
+        />
+      )}
     </div>
   );
 }
@@ -392,6 +423,10 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                   ? t.roleCurrent
                   : fill(t.monthOf, { n: index + 1 });
             const paid = isPaid(state, member.id, month);
+            const partial = isPartialPaid(state, member.id, month);
+            const partialRemaining = partial
+              ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+              : 0;
             const openProfile = () => navigate(`/member?id=${member.id}`);
             return (
               <div
@@ -411,9 +446,15 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                 <span className="num">{index + 1}</span>
                 <span className="t-name">{member.name}</span>
                 <span className="t-role">{role}</span>
-                <span className={paid ? "status-paid" : "status-unpaid"}>
-                  {paid ? t.statusPaid : t.statusPending}
-                </span>
+                {partial ? (
+                  <span className="chip chip-partial status-partial">
+                    {t.partialPaid} · {formatMoney(partialRemaining)} {t.currencyUnit}
+                  </span>
+                ) : (
+                  <span className={paid ? "status-paid" : "status-unpaid"}>
+                    {paid ? t.statusPaid : t.statusPending}
+                  </span>
+                )}
                 <button
                   type="button"
                   className="share-row-btn"
@@ -487,10 +528,12 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
     if (busyKey === key) return;
     setBusyKey(key);
     try {
+      // Any recorded amount (full or partial) toggles back to cleared;
+      // only a completely unpaid member is marked fully paid here.
       await onSetPaidForMonth(
         month,
         member.id,
-        !isPaid(state, member.id, month),
+        memberPaidAmount(state, member.id, month) === 0,
       );
     } finally {
       setBusyKey(null);
@@ -531,7 +574,10 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
             const paidCount = state.members.filter((m) =>
               isPaid(state, m.id, month),
             ).length;
-            const collected = paidCount * state.monthlyAmount;
+            const collected = state.members.reduce(
+              (sum, m) => sum + memberPaidAmount(state, m.id, month),
+              0,
+            );
             const receiver = state.members[month - 1]?.name || "—";
             return (
               <section key={month} className="card history-card">
@@ -587,14 +633,23 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                     <div className="history-rows">
                       {state.members.map((member) => {
                         const paid = isPaid(state, member.id, month);
+                        const partial = isPartialPaid(state, member.id, month);
+                        const partialRemaining = partial
+                          ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+                          : 0;
                         const key = `${month}:${member.id}`;
+                        const statusText = paid
+                          ? t.statusPaid
+                          : partial
+                            ? `${t.partialPaid} · ${formatMoney(partialRemaining)} ${t.currencyUnit}`
+                            : t.statusPending;
                         return (
                           <div key={member.id} className="history-row">
                             <span className="history-name">{member.name}</span>
                             {canEdit ? (
                               <button
                                 type="button"
-                                className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
+                                className={`pay-toggle-btn ${paid ? "toggle-paid" : partial ? "toggle-partial" : "toggle-unpaid"}`}
                                 aria-pressed={paid}
                                 aria-label={fill(t.togglePaymentAria, { name: member.name })}
                                 disabled={busyKey === key}
@@ -602,17 +657,19 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
                                   toggleHistoryPaid(month, member)
                                 }
                               >
-                                {paid ? t.statusPaid : t.statusPending}
+                                {statusText}
                               </button>
                             ) : (
                               <span
                                 className={
-                                  paid
-                                    ? "chip chip-paid history-status"
-                                    : "chip chip-unpaid history-status"
+                                  partial
+                                    ? "chip chip-partial history-status"
+                                    : paid
+                                      ? "chip chip-paid history-status"
+                                      : "chip chip-unpaid history-status"
                                 }
                               >
-                                {paid ? t.statusPaid : t.statusPending}
+                                {statusText}
                               </span>
                             )}
                           </div>
@@ -662,6 +719,8 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
   const month = state.currentMonth;
   const myTurn = state.members.findIndex((m) => m.id === member.id) + 1;
   const paidThisMonth = isPaid(state, member.id, month);
+  const paidAmtThisMonth = memberPaidAmount(state, member.id, month);
+  const partialThisMonth = isPartialPaid(state, member.id, month);
   const info = dueInfo(state, lang);
   const turnText =
     myTurn > month
@@ -702,6 +761,18 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           label={t.youWillReceive}
           value={`${formatMoney(receiveAmount)} ${t.currencyUnit}`}
         />
+        {partialThisMonth && (
+          <>
+            <LeaderRow
+              label={t.collected}
+              value={`${formatMoney(paidAmtThisMonth)} ${t.currencyUnit}`}
+            />
+            <LeaderRow
+              label={t.remaining}
+              value={`${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`}
+            />
+          </>
+        )}
 
         <div className="slip-divider" aria-hidden="true">
           <span className="notch notch-start" />
@@ -720,6 +791,10 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
               <StampCircle big={t.paidStamp} tone="paid" className="stamp-sm" />
               <span className="member-stamp">{t.paidStampCheck}</span>
             </>
+          ) : partialThisMonth ? (
+            <span className="chip chip-partial">
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(state.monthlyAmount - paidAmtThisMonth), currency: t.currencyUnit })}
+            </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
@@ -801,6 +876,136 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
             onClick={onConfirm}
           >
             {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Modal for recording a (possibly partial) payment: the amount input is
+// prefilled with whatever is still remaining for this month. Confirming
+// records alreadyPaid + entered (capped in the store); cancel/Esc writes
+// nothing. A partial amount can instead be cleared in one tap, back to
+// unpaid (the store logs it as an undo).
+function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
+  const monthly = Number(state.monthlyAmount) || 0;
+  const already = memberPaidAmount(state, member.id, state.currentMonth);
+  const remaining = Math.max(0, monthly - already);
+  const isPartial = already > 0 && already < monthly;
+  const [amount, setAmount] = useState(String(remaining));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function handleConfirm() {
+    const value = Number(amount);
+    if (amount.trim() === "" || !Number.isFinite(value) || value <= 0) {
+      setError(t.errPaymentAmount);
+      return;
+    }
+    setBusy(true);
+    const ok = await onConfirm(member.id, value);
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  async function handleClear() {
+    if (!onClear) return;
+    setBusy(true);
+    const ok = await onClear(member.id);
+    setBusy(false);
+    if (ok) onClose();
+  }
+
+  return (
+    <Modal
+      title={fill(t.memberSlipLabel, { name: member.name })}
+      onClose={onClose}
+      onConfirm={handleConfirm}
+      confirmLabel={t.markPaidButton}
+      busy={busy}
+      t={t}
+    >
+      <div className="settings-field" style={{ marginBottom: 0 }}>
+        <label htmlFor="payment-amount">{t.paymentAmountLabel}</label>
+        <input
+          id="payment-amount"
+          className="settings-input"
+          type="number"
+          min="1"
+          inputMode="numeric"
+          value={amount}
+          disabled={busy}
+          aria-invalid={Boolean(error)}
+          aria-describedby={error ? "payment-amount-error" : undefined}
+          autoFocus
+          onChange={(e) => {
+            setAmount(e.target.value);
+            setError("");
+          }}
+        />
+        {error && (
+          <p className="field-error" id="payment-amount-error">{error}</p>
+        )}
+        <p className="small-muted" style={{ margin: 0 }}>
+          {fill(t.remainingAmountText, { amount: formatMoney(remaining), currency: t.currencyUnit })}
+        </p>
+        {isPartial && onClear && (
+          <button
+            type="button"
+            className="danger-outline-btn payment-clear-btn"
+            disabled={busy}
+            onClick={handleClear}
+          >
+            {t.clearPartialPayment}
+          </button>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// QR code for a member's personal link, generated locally (offline-safe).
+function QrModal({ member, onClose, t }) {
+  const [src, setSrc] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    QRCode.toDataURL(memberLink(member.id), {
+      width: 220,
+      margin: 2,
+      color: { dark: "#000000", light: "#FFFFFF" },
+    })
+      .then((url) => {
+        if (!cancelled) setSrc(url);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [member]);
+
+  useEffect(() => {
+    function onKey(e) {
+      if (e.key === "Escape") onClose();
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  return (
+    <div
+      className="modal-overlay"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className="modal-card qr-card" role="dialog" aria-modal="true" aria-label={fill(t.qrTitle, { name: member.name })}>
+        <h3 className="modal-title">{member.name}</h3>
+        {src && <img className="qr-img" src={src} width="220" height="220" alt={fill(t.qrTitle, { name: member.name })} />}
+        <div className="modal-actions">
+          <button type="button" className="ghost-btn" onClick={onClose} autoFocus>
+            {t.closeAria}
           </button>
         </div>
       </div>
@@ -1096,15 +1301,22 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
 }
 
 // Section 3: one editable row per member. Renaming saves on blur/Enter.
-function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, canEdit, t }) {
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, onPhone, onQr, canEdit, t }) {
   const [value, setValue] = useState(member.name);
+  const [phoneValue, setPhoneValue] = useState(member.phone || "");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [phoneDirty, setPhoneDirty] = useState(false);
 
   const [prevName, setPrevName] = useState(member.name);
   if (member.name !== prevName) {
     setPrevName(member.name);
     if (!dirty) setValue(member.name);
+  }
+  const [prevPhone, setPrevPhone] = useState(member.phone || "");
+  if ((member.phone || "") !== prevPhone) {
+    setPrevPhone(member.phone || "");
+    if (!phoneDirty) setPhoneValue(member.phone || "");
   }
 
   async function saveName() {
@@ -1124,6 +1336,25 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
     setBusy(false);
     setDirty(false);
     if (!ok) setValue(member.name);
+  }
+
+  async function savePhone() {
+    if (!canEdit) {
+      setPhoneDirty(false);
+      setPhoneValue(member.phone || "");
+      return;
+    }
+    const clean = phoneValue.trim();
+    if (clean === (member.phone || "")) {
+      setPhoneDirty(false);
+      setPhoneValue(member.phone || "");
+      return;
+    }
+    setBusy(true);
+    const ok = await onPhone(member.id, clean);
+    setBusy(false);
+    setPhoneDirty(false);
+    if (!ok) setPhoneValue(member.phone || "");
   }
 
   async function move(direction) {
@@ -1174,6 +1405,14 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       </button>
       <button
         type="button"
+        className="qr-btn"
+        aria-label={fill(t.qrAria, { name: member.name })}
+        onClick={() => onQr(member)}
+      >
+        {t.qrButton}
+      </button>
+      <button
+        type="button"
         className="delete-icon-btn"
         aria-label={fill(t.deleteMemberAria, { name: member.name })}
         disabled={count <= 2 || !canEdit}
@@ -1181,6 +1420,26 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       >
         <TrashIcon />
       </button>
+      <input
+        className="member-phone-input"
+        type="tel"
+        dir="ltr"
+        value={phoneValue}
+        disabled={busy || !canEdit}
+        placeholder={t.phoneLabel}
+        aria-label={fill(t.phoneAria, { name: member.name })}
+        onChange={(e) => {
+          setPhoneDirty(true);
+          setPhoneValue(e.target.value);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+        onBlur={savePhone}
+      />
     </div>
   );
 }
@@ -1200,6 +1459,8 @@ function Settings({
   onMoveMember,
   onDeleteMember,
   onSetPaid,
+  onRecordPayment,
+  onUpdatePhone,
   onAdvanceMonth,
   onResetLedger,
   themePreference,
@@ -1215,7 +1476,8 @@ function Settings({
   const [showReset, setShowReset] = useState(false);
   const [resetLabel, setResetLabel] = useState(state.currentMonthLabel || ARABIC_MONTHS[0]);
   const [modalBusy, setModalBusy] = useState(false);
-  const [payBusy, setPayBusy] = useState(() => new Set());
+  const [payingMember, setPayingMember] = useState(null);
+  const [qrMember, setQrMember] = useState(null);
 
   const month = state.currentMonth;
   const isLastMonth = month >= state.members.length;
@@ -1267,15 +1529,15 @@ function Settings({
     );
   }
 
+  // Fully paid rows undo (clear the entry); everyone else opens the
+  // payment modal so a partial amount can be recorded.
   async function togglePaid(member) {
-    if (!canEdit || payBusy.has(member.id)) return;
-    setPayBusy((prev) => new Set(prev).add(member.id));
-    await onSetPaid(member.id, !isPaid(state, member.id, month));
-    setPayBusy((prev) => {
-      const next = new Set(prev);
-      next.delete(member.id);
-      return next;
-    });
+    if (!canEdit) return;
+    if (isPaid(state, member.id, month)) {
+      await onSetPaid(member.id, false);
+    } else {
+      setPayingMember(member);
+    }
   }
 
   async function confirmDelete() {
@@ -1352,6 +1614,8 @@ function Settings({
                 onRename={onRenameMember}
                 onMove={onMoveMember}
                 onDeleteRequest={setMemberToDelete}
+                onPhone={onUpdatePhone}
+                onQr={setQrMember}
                 canEdit={canEdit}
                 t={t}
               />
@@ -1373,29 +1637,44 @@ function Settings({
           <div>
             {state.members.map((member) => {
               const paid = isPaid(state, member.id, month);
+              const partial = isPartialPaid(state, member.id, month);
+              const partialRemaining = partial
+                ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+                : 0;
+              const statusText = paid
+                ? t.statusPaid
+                : partial
+                  ? `${t.partialPaid} · ${formatMoney(partialRemaining)} ${t.currencyUnit}`
+                  : t.statusPending;
               return (
                 <div key={member.id} className="paid-setting-row">
                   <span className="paid-setting-name">{member.name}</span>
+                  {partial && (
+                    <span className="chip chip-partial status-partial">
+                      {t.partialPaid} · {formatMoney(partialRemaining)} {t.currencyUnit}
+                    </span>
+                  )}
                   {canEdit ? (
                     <button
                       type="button"
-                      className={`pay-toggle-btn ${paid ? "toggle-paid" : "toggle-unpaid"}`}
+                      className={`pay-toggle-btn ${paid ? "toggle-paid" : partial ? "toggle-partial" : "toggle-unpaid"}`}
                       aria-pressed={paid}
                       aria-label={fill(t.togglePaymentAria, { name: member.name })}
-                      disabled={payBusy.has(member.id)}
                       onClick={() => togglePaid(member)}
                     >
-                      {paid ? t.statusPaid : t.statusPending}
+                      {paid ? t.statusPaid : partial ? t.markPaidButton : t.statusPending}
                     </button>
                   ) : (
                     <span
                       className={
-                        paid
-                          ? "chip chip-paid history-status"
-                          : "chip chip-unpaid history-status"
+                        partial
+                          ? "chip chip-partial history-status"
+                          : paid
+                            ? "chip chip-paid history-status"
+                            : "chip chip-unpaid history-status"
                       }
                     >
-                      {paid ? t.statusPaid : t.statusPending}
+                      {statusText}
                     </span>
                   )}
                 </div>
@@ -1433,6 +1712,7 @@ function Settings({
         </section>
 
         <BackupSection
+          state={state}
           canEdit={canEdit}
           t={t}
           showToast={showToast}
@@ -1454,6 +1734,23 @@ function Settings({
           }}
         />
       </div>
+
+      <AuditLogSection state={state} lang={lang} t={t} />
+
+      {payingMember && (
+        <PaymentModal
+          member={payingMember}
+          state={state}
+          onClose={() => setPayingMember(null)}
+          onConfirm={onRecordPayment}
+          onClear={(id) => onSetPaid(id, false)}
+          t={t}
+        />
+      )}
+
+      {qrMember && (
+        <QrModal member={qrMember} onClose={() => setQrMember(null)} t={t} />
+      )}
 
       {memberToDelete && (
         <Modal
@@ -1758,11 +2055,27 @@ export default function App() {
     }
   }
 
-  async function handlePay(id) {
+  async function handleRecordPayment(id, amount) {
     if (!canEdit) return false;
     try {
-      await markPaid(id);
+      await recordPayment(id, amount);
       return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleUpdatePhone(id, phone) {
+    if (!canEdit) return false;
+    if (!isValidPhoneInput(phone)) {
+      showToast(t.phoneInvalid);
+      return false;
+    }
+    try {
+      const ok = await updateMemberPhone(id, phone);
+      if (!ok) showToast(t.phoneInvalid);
+      return ok;
     } catch {
       showToast(t.writeError);
       return false;
@@ -1957,7 +2270,8 @@ export default function App() {
                 online={online}
                 fromCache={fromCache}
                 headerProps={headerProps}
-                onPay={handlePay}
+                onRecordPayment={handleRecordPayment}
+                onClearPayment={(id) => handleSetPaid(id, false)}
                 onShareRoot={handleShareRoot}
                 lang={lang}
                 t={t}
@@ -2014,6 +2328,8 @@ export default function App() {
                 onMoveMember={handleMoveMember}
                 onDeleteMember={handleDeleteMember}
                 onSetPaid={handleSetPaid}
+                onRecordPayment={handleRecordPayment}
+                onUpdatePhone={handleUpdatePhone}
                 onAdvanceMonth={handleAdvanceMonth}
                 onResetLedger={handleResetLedger}
                 themePreference={theme.preference}
@@ -2058,7 +2374,8 @@ export default function App() {
                 online={online}
                 fromCache={fromCache}
                 headerProps={headerProps}
-                onPay={handlePay}
+                onRecordPayment={handleRecordPayment}
+                onClearPayment={(id) => handleSetPaid(id, false)}
                 onShareRoot={handleShareRoot}
                 lang={lang}
                 t={t}

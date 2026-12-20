@@ -13,6 +13,7 @@
     "@fontsource/baloo-bhaijaan-2": "^5.3.1",
     "@fontsource/readex-pro": "^5.3.1",
     "firebase": "^13.5.1",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.8"

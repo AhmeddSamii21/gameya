@@ -2,7 +2,14 @@ import { NavLink, Link, useSearchParams, useLocation } from "react-router-dom";
 import { useState, useEffect, useRef } from "react";
 import { fill, countWords } from "./i18n";
 import { OfflineBanner } from "./App";
-import { isPaid, formatMoney, ARABIC_MONTHS } from "./data/store";
+import {
+  isPaid,
+  memberPaidAmount,
+  normalizePhone,
+  formatMoney,
+  ARABIC_MONTHS,
+  exportBackup,
+} from "./data/store";
 import { monthLabelForLang } from "./i18n";
 import { dueInfo } from "./due";
 
@@ -231,39 +238,33 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, t }) {
-  const [busy, setBusy] = useState(false);
-  const [leaving, setLeaving] = useState(false);
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, t }) {
   const note = info?.text ?? t.notPaidYet;
   const tone = info?.tone ?? "muted";
-  
-  const handlePay = async () => {
-    if (busy || leaving) return;
-    setBusy(true);
-    try {
-      const success = await onPay(member.id);
-      if (success) {
-        setLeaving(true);
-        setTimeout(() => setLeaving(false), 650);
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
+  // Direct chat when the member has a phone; otherwise the picker behavior.
+  const waNumber = normalizePhone(member.phone);
+  const waHref = waNumber
+    ? `https://wa.me/${waNumber}?text=${encodeURIComponent(remindText || "")}`
+    : `https://wa.me/?text=${encodeURIComponent(remindText || "")}`;
 
   return (
-    <div className={`member-row ${leaving ? "row-leaving" : ""}`}>
+    <div className="member-row">
       <div className="member-info">
         <span className="member-name">{member.name}</span>
         <span className={`member-note note-${tone}`}>{note}</span>
+        {partialRemaining > 0 && (
+          <span className="chip chip-partial member-partial-chip">
+            {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(partialRemaining), currency: t.currencyUnit })}
+          </span>
+        )}
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (
         <span className="member-actions">
-          {remindText && !leaving && (
+          {remindText && (
             <a
               className="remind-btn"
-              href={`https://wa.me/?text=${encodeURIComponent(remindText)}`}
+              href={waHref}
               target="_blank"
               rel="noreferrer"
               aria-label={fill(t.remindMemberAria, { name: member.name })}
@@ -274,14 +275,10 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
           <button
             type="button"
             className="pay-btn"
-            onClick={handlePay}
-            disabled={busy || leaving}
+            onClick={() => onPay(member)}
           >
-            {busy ? t.memberBusy : t.markPaidButton}
+            {t.markPaidButton}
           </button>
-          {leaving && (
-            <span className="payment-stamp">{t.paidStampCheck}</span>
-          )}
         </span>
       )}
     </div>
@@ -345,11 +342,11 @@ export function useCountUp(target, duration = 700) {
 
 // --- Backup/Restore/Print Section in Settings ---
 
-export function BackupSection({ canEdit, t, showToast, onRestore }) {
+export function BackupSection({ state, canEdit, t, showToast, onRestore }) {
   const [fileInputRef, setFileInputRef] = useState(null);
 
   function handleDownload() {
-    const backup = exportBackup();
+    const backup = exportBackup(state);
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -388,6 +385,39 @@ export function BackupSection({ canEdit, t, showToast, onRestore }) {
     }, 0);
   }
 
+  // Excel-friendly CSV: UTF-8 BOM so Arabic opens correctly, one row per
+  // member with the paid amount per month, plus column/row totals.
+  function handleExportExcel() {
+    if (!state) return;
+    const n = state.members.length;
+    const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const header = [esc("العضو"), ...Array.from({ length: n }, (_, i) => esc(`شهر ${i + 1}`)), esc("الإجمالي")];
+    const lines = [header.join(",")];
+    const colSums = Array(n).fill(0);
+    state.members.forEach((member) => {
+      const cells = [];
+      let rowTotal = 0;
+      for (let m = 1; m <= n; m++) {
+        const amt = memberPaidAmount(state, member.id, m);
+        colSums[m - 1] += amt;
+        rowTotal += amt;
+        cells.push(amt);
+      }
+      lines.push([esc(member.name), ...cells, rowTotal].join(","));
+    });
+    const grand = colSums.reduce((a, b) => a + b, 0);
+    lines.push([esc("الإجمالي"), ...colSums, grand].join(","));
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `gameya-${new Date().toISOString().split("T")[0]}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+
   return (
     <section className="card settings-card backup-section">
       <h3 className="settings-section-title">{t.backupSectionTitle}</h3>
@@ -423,6 +453,14 @@ export function BackupSection({ canEdit, t, showToast, onRestore }) {
         >
           {t.printSummary}
         </button>
+        <button
+          type="button"
+          className="ghost-btn"
+          onClick={handleExportExcel}
+          disabled={!canEdit}
+        >
+          {t.exportExcel}
+        </button>
       </div>
     </section>
   );
@@ -437,8 +475,8 @@ export function PrintSummarySection({ state, lang, t }) {
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
   const paidThisMonth = state.members.filter((m) => isPaid(state, m.id, month));
-  const collected = paidThisMonth.length * amount;
-  const remaining = (state.members.length - paidThisMonth.length) * amount;
+  const collected = state.members.reduce((sum, m) => sum + memberPaidAmount(state, m.id, month), 0);
+  const remaining = state.members.length * amount - collected;
   const info = dueInfo(state, lang);
   const [generated] = useState(() =>
     new Date().toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn"),
@@ -479,12 +517,22 @@ export function PrintSummarySection({ state, lang, t }) {
           </tr>
         </thead>
         <tbody>
-          {state.members.map((member) => (
-            <tr key={member.id}>
-              <td>{member.name}</td>
-              <td>{isPaid(state, member.id, month) ? t.statusPaid : t.statusPending}</td>
-            </tr>
-          ))}
+          {state.members.map((member) => {
+            const amt = memberPaidAmount(state, member.id, month);
+            const partial = amt > 0 && amt < amount;
+            return (
+              <tr key={member.id}>
+                <td>{member.name}</td>
+                <td>
+                  {isPaid(state, member.id, month)
+                    ? t.statusPaid
+                    : partial
+                      ? `${t.partialPaid} · ${fill(t.paidAmountText, { amount: formatMoney(amt), currency: t.currencyUnit })} · ${fill(t.remainingAmountText, { amount: formatMoney(amount - amt), currency: t.currencyUnit })}`
+                      : t.statusPending}
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </section>
@@ -498,19 +546,18 @@ export function StatsCard({ state, t }) {
   const totalMembers = state.members.length;
   const totalInstalments = totalMembers * totalMembers;
 
-  // Calculate paid instalments across all months
-  let paidInstalments = 0;
+  // Amount collected across months 1..currentMonth (partial counts partly).
+  let collectedSoFar = 0;
   for (let m = 1; m <= month; m++) {
-    const paidInMonth = state.members.filter((member) => isPaid(state, member.id, m)).length;
-    paidInstalments += paidInMonth;
+    for (const member of state.members) {
+      collectedSoFar += memberPaidAmount(state, member.id, m);
+    }
   }
 
+  const denom = month * totalMembers * state.monthlyAmount;
   const commitmentRate =
-    month > 0 && totalMembers > 0
-      ? Math.round((paidInstalments / (month * totalMembers)) * 100)
-      : 0;
-  const collectedSoFar = paidInstalments * state.monthlyAmount;
-  const remainingOverall = (totalInstalments - paidInstalments) * state.monthlyAmount;
+    denom > 0 ? Math.round((collectedSoFar / denom) * 100) : 0;
+  const remainingOverall = totalInstalments * state.monthlyAmount - collectedSoFar;
   const monthsLeft = totalMembers - month;
 
   return (
@@ -582,15 +629,18 @@ export function MemberProfile({ state, lang, t }) {
   }
 
   const paidThisMonth = isPaid(state, member.id, month);
+  const paidAmtThisMonth = memberPaidAmount(state, member.id, month);
+  const partialThisMonth = paidAmtThisMonth > 0 && !paidThisMonth;
   const info = dueInfo(state, lang);
 
-  // Total paid so far and months-paid count, both counted from the same
-  // payments map the stats card uses (months 1..currentMonth).
+  // Total paid so far sums actual amounts (partials included); the
+  // months-paid count only counts fully-paid months.
   let monthsPaid = 0;
+  let totalPaid = 0;
   for (let m = 1; m <= month; m++) {
     if (isPaid(state, member.id, m)) monthsPaid += 1;
+    totalPaid += memberPaidAmount(state, member.id, m);
   }
-  const totalPaid = monthsPaid * state.monthlyAmount;
 
   function labelForMonth(m) {
     const currentIndex = ARABIC_MONTHS.indexOf(state.currentMonthLabel);
@@ -622,8 +672,26 @@ export function MemberProfile({ state, lang, t }) {
 
         <LeaderRow
           label={t.colThisMonth}
-          value={paidThisMonth ? t.statusPaid : t.statusPending}
+          value={
+            paidThisMonth
+              ? t.statusPaid
+              : partialThisMonth
+                ? `${t.partialPaid} · ${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`
+                : t.statusPending
+          }
         />
+        {partialThisMonth && (
+          <>
+            <LeaderRow
+              label={t.paidAmountText.replace(/\{amount\}.*/, "").trim()}
+              value={`${formatMoney(paidAmtThisMonth)} ${t.currencyUnit}`}
+            />
+            <LeaderRow
+              label={t.remainingAmountText.replace(/\{amount\}.*/, "").trim()}
+              value={`${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`}
+            />
+          </>
+        )}
         <LeaderRow
           label={t.monthsPaid}
           value={countWords(lang, t, monthsPaid, "month")}
@@ -650,6 +718,10 @@ export function MemberProfile({ state, lang, t }) {
               <StampCircle big={t.paidStamp} tone="paid" className="stamp-sm" />
               <span className="member-stamp">{t.paidStampCheck}</span>
             </>
+          ) : partialThisMonth ? (
+            <span className="chip chip-partial">
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(state.monthlyAmount - paidAmtThisMonth), currency: t.currencyUnit })}
+            </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
@@ -686,14 +758,22 @@ export function MemberProfile({ state, lang, t }) {
           <div className="history-rows">
             {Array.from({ length: month }, (_, i) => i + 1).map((m) => {
               const paid = isPaid(state, member.id, m);
+              const amt = memberPaidAmount(state, member.id, m);
+              const partial = amt > 0 && !paid;
               return (
                 <div key={m} className="history-row">
                   <span className="history-name">
                     {fill(t.monthAndLabel, { month: m, label: monthLabelForLang(labelForMonth(m), lang) })}
                   </span>
-                  <span className={`chip history-status ${paid ? "chip-paid" : "chip-unpaid"}`}>
-                    {paid ? t.monthPaid : t.monthUnpaid}
-                  </span>
+                  {partial ? (
+                    <span className="chip chip-partial history-status">
+                      {t.partialPaid} · {formatMoney(state.monthlyAmount - amt)} {t.currencyUnit}
+                    </span>
+                  ) : (
+                    <span className={`chip history-status ${paid ? "chip-paid" : "chip-unpaid"}`}>
+                      {paid ? t.monthPaid : t.monthUnpaid}
+                    </span>
+                  )}
                 </div>
               );
             })}
@@ -703,5 +783,85 @@ export function MemberProfile({ state, lang, t }) {
 
       <p className="updated-text">{fill(t.lastUpdatedByManager, { date: new Date(state.lastUpdated).toLocaleString() })}</p>
     </div>
+  );
+}
+
+// --- Collection by month chart (CSS bars only, no library) ---
+
+export function CollectionChart({ state, t }) {
+  const monthly = Number(state.monthlyAmount) || 0;
+  const denom = state.members.length * monthly;
+  const bars = Array.from({ length: Math.max(0, state.currentMonth) }, (_, i) => {
+    const m = i + 1;
+    const collected = state.members.reduce(
+      (sum, member) => sum + memberPaidAmount(state, member.id, m),
+      0,
+    );
+    return { m, collected, pct: denom > 0 ? Math.min(100, (collected / denom) * 100) : 0 };
+  });
+
+  return (
+    <section className="card chart-card">
+      <h3 className="section-title chart-title">{t.collectionByMonth}</h3>
+      <div className="chart-bars" role="img" aria-label={t.collectionByMonth}>
+        {bars.map((bar) => (
+          <div key={bar.m} className="chart-col">
+            <span className="chart-value">{formatMoney(bar.collected)}</span>
+            <div className="chart-track">
+              <div className="chart-bar" style={{ height: `${bar.pct}%` }} />
+            </div>
+            <span className="chart-month">{fill(t.monthOf, { n: bar.m })}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// --- Activity (audit) log in Settings ---
+
+const LOG_ACTION_KEYS = {
+  pay: "logPay",
+  partial: "logPartial",
+  undo: "logUndo",
+  advance: "logAdvance",
+  restore: "logRestore",
+  "member-add": "logMemberAdd",
+  "member-delete": "logMemberDelete",
+  settings: "logSettings",
+};
+
+export function AuditLogSection({ state, lang, t }) {
+  const log = Array.isArray(state.log) ? state.log : [];
+  const entries = [...log].reverse();
+  const nameById = new Map(state.members.map((m) => [m.id, m.name]));
+  const locale = lang === "en" ? "en-US" : "ar-EG-u-nu-latn";
+
+  return (
+    <section className="card settings-card audit-log-section">
+      <h3 className="settings-section-title">{t.activityLogTitle}</h3>
+      {entries.length === 0 ? (
+        <p className="empty-text">{t.logEmpty}</p>
+      ) : (
+        <div className="audit-log-list">
+          {entries.map((entry, i) => {
+            const actionText = t[LOG_ACTION_KEYS[entry.action]] || entry.action;
+            const parts = [actionText];
+            if (entry.memberId && nameById.has(entry.memberId)) parts.push(nameById.get(entry.memberId));
+            if (entry.month) parts.push(fill(t.monthOf, { n: entry.month }));
+            if (typeof entry.amount === "number") parts.push(`${formatMoney(entry.amount)} ${t.currencyUnit}`);
+            const when = entry.at
+              ? new Date(entry.at).toLocaleString(locale)
+              : "";
+            return (
+              <div key={`${entry.at || ""}-${i}`} className="audit-log-row">
+                <span className="audit-log-text">{parts.join(" · ")}</span>
+                {when && <span className="audit-log-date">{when}</span>}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 }

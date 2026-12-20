@@ -9,6 +9,29 @@
   "display": "standalone",
   "background_color": "#F5F6F7",
   "theme_color": "#1D4E89",
+  "shortcuts": [
+    {
+      "name": "الشهر ده",
+      "short_name": "الشهر ده",
+      "description": "This month",
+      "url": "/gameya/#/",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "الأعضاء",
+      "short_name": "الأعضاء",
+      "description": "Members",
+      "url": "/gameya/#/members",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "الجدول",
+      "short_name": "الجدول",
+      "description": "Schedule",
+      "url": "/gameya/#/schedule",
+      "icons": [{ "src": "icon-192.png", "sizes": "192x192" }]
+    }
+  ],
   "icons": [
     {
       "src": "icon-192.png",

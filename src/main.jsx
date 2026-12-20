@@ -6,7 +6,8 @@ import '@fontsource/readex-pro/400.css'
 import '@fontsource/readex-pro/500.css'
 import '@fontsource/readex-pro/600.css'
 import './index.css'
-import App from './App.jsx'
+import Root from './Root'
+import { ErrorBoundary } from './ErrorBoundary.jsx'
 
 // Capture the install prompt as early as possible so App can show the
 // install card; App also listens for the event itself.
@@ -18,7 +19,9 @@ window.addEventListener('beforeinstallprompt', (event) => {
 
 createRoot(document.getElementById('root')).render(
   <StrictMode>
-    <App />
+    <ErrorBoundary>
+      <Root />
+    </ErrorBoundary>
   </StrictMode>,
 )
 

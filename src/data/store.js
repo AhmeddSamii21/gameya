@@ -49,6 +49,8 @@ export function generateMemberToken() {
 }
 
 export const FREE_LIMIT_ERROR_CODE = "free-ledger-limit";
+export const FREE_MEMBER_LIMIT_ERROR_CODE = "free-member-limit";
+export const FREE_MEMBER_LIMIT = 10;
 
 // Claim the family ledger for Ahmed exactly once: only when it has no
 // ownerUid yet. An existing ownerUid is never overwritten. Missing
@@ -857,7 +859,7 @@ export function parseLedgerMembersCount(value) {
 // (a "pro" owned ledger lifts the limit) — throws FREE_LIMIT_ERROR_CODE.
 // Returns the generated id. Throws before writing anything when invalid
 // or when no unique id could be found.
-export async function createLedger({ name, monthlyAmount, membersCount, firstMonthLabel }) {
+export async function createLedger({ name, monthlyAmount, membersCount, firstMonthLabel, memberNames, dueDay }) {
   const owner = auth.currentUser;
   if (!owner) {
     const err = new Error("الخطة المجانية جمعية واحدة — رقّي خطتك");
@@ -879,11 +881,30 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
   if (count === null) {
     throw new Error("عدد الأعضاء غير صالح");
   }
+  if (!isPro && count > FREE_MEMBER_LIMIT) {
+    const err = new Error("الخطة المجانية لحد 10 أعضاء — رقّي خطتك");
+    err.code = FREE_MEMBER_LIMIT_ERROR_CODE;
+    throw err;
+  }
   if (!ARABIC_MONTHS.includes(firstMonthLabel)) throw new Error("اسم الشهر غير صالح");
 
+  let cleanDueMode = "none";
+  let cleanDueDay = null;
+  if (dueDay !== undefined && dueDay !== null && dueDay !== "") {
+    const day = Number(dueDay);
+    if (!Number.isInteger(day) || day < 1 || day > 31) {
+      throw new Error("يوم الاستحقاق غير صالح");
+    }
+    cleanDueMode = "fixed";
+    cleanDueDay = day;
+  }
+
+  const cleanNames = Array.isArray(memberNames)
+    ? memberNames.map((n) => (typeof n === "string" ? n.trim() : ""))
+    : [];
   const members = [];
   for (let i = 1; i <= count; i += 1) {
-    members.push({ id: `m${i}`, name: `عضو ${i}` });
+    members.push({ id: `m${i}`, name: cleanNames[i - 1] || `عضو ${i}` });
   }
   if (members.length !== count) throw new Error("عدد الأعضاء غير صالح");
   const docData = {
@@ -891,8 +912,8 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     monthlyAmount: amount,
     currentMonth: 1,
     currentMonthLabel: firstMonthLabel,
-    dueMode: "none",
-    dueDay: null,
+    dueMode: cleanDueMode,
+    dueDay: cleanDueDay,
     dueDate: null,
     lastUpdated: Date.now(),
     members,
@@ -922,6 +943,14 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     return id;
   }
   throw new Error("تعذّر إنشاء الدفتر");
+}
+
+// One ledger doc by id (full data incl. memberToken), or null. Used by
+// the onboarding share screen to build each member's personal link.
+export async function getLedgerById(ledgerId) {
+  const snap = await getDoc(ledgerRefFor(ledgerId));
+  if (!snap.exists()) return null;
+  return { id: snap.id, ...snap.data() };
 }
 
 export async function deleteLedger(ledgerId) {

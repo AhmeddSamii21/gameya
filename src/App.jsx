@@ -46,6 +46,17 @@ import {
   createUpgradeRequest,
   isPlanActive,
   isPlanExpired,
+  isCoManagerEmail,
+  normalizeCoManagerEmails,
+  subscribePendingPaymentClaims,
+  subscribePaymentClaim,
+  createPaymentClaim,
+  compressReceiptImage,
+  approvePaymentClaim,
+  rejectPaymentClaim,
+  swapMemberTurns,
+  setAnnouncement,
+  setCoManagerEmails,
 } from "./data/store";
 import { Admin } from "./pages/Admin";
 import { Pricing } from "./pages/Pricing";
@@ -144,6 +155,7 @@ async function shareOrCopy(url, toastText, showToast, writeErrorText) {
   if (navigator.share) {
     try {
       await navigator.share({ url });
+      showToast(toastText);
       return;
     } catch (err) {
       if (err && err.name === "AbortError") return;
@@ -164,8 +176,9 @@ async function shareOrCopy(url, toastText, showToast, writeErrorText) {
     ta.style.opacity = "0";
     document.body.appendChild(ta);
     ta.select();
-    document.execCommand("copy");
+    const copied = document.execCommand("copy");
     document.body.removeChild(ta);
+    if (!copied) throw new Error("copy failed");
     showToast(toastText);
   } catch {
     showToast(writeErrorText);
@@ -286,11 +299,56 @@ function InstallCard({ visible, ios, onInstall, onDismiss, t }) {
   );
 }
 
+function AnnouncementBanner({ state, t }) {
+  const text = typeof state.announcement === "string" ? state.announcement.trim() : "";
+  if (!text) return null;
+  return (
+    <section className="card announcement-banner" role="status">
+      <p className="announcement-title">{t.announcementTitle}</p>
+      <p className="announcement-text">{text}</p>
+    </section>
+  );
+}
+
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId }) {
+function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim }) {
   const location = useLocation();
   const [payingMember, setPayingMember] = useState(null);
+  const [claimToApprove, setClaimToApprove] = useState(null);
+  const [claimToReject, setClaimToReject] = useState(null);
+  const [receiptToView, setReceiptToView] = useState(null);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [approveAmount, setApproveAmount] = useState("");
+  const [approveError, setApproveError] = useState("");
+
+  function openApprove(claim) {
+    const remaining = Math.max(0, (Number(state.monthlyAmount) || 0) - memberPaidAmount(state, claim.memberId, claim.month));
+    setApproveAmount(String(Math.min(claim.amount || remaining, remaining || claim.amount || 0)));
+    setApproveError("");
+    setClaimToApprove(claim);
+  }
+
+  async function confirmApprove() {
+    if (!claimToApprove || claimBusy) return;
+    const value = Number(approveAmount);
+    if (approveAmount.trim() === "" || !Number.isFinite(value) || value <= 0) {
+      setApproveError(t.errPaymentAmount);
+      return;
+    }
+    setClaimBusy(true);
+    const ok = await onApproveClaim(claimToApprove, value);
+    setClaimBusy(false);
+    if (ok) setClaimToApprove(null);
+  }
+
+  async function confirmReject() {
+    if (!claimToReject || claimBusy) return;
+    setClaimBusy(true);
+    const ok = await onRejectClaim(claimToReject);
+    setClaimBusy(false);
+    if (ok) setClaimToReject(null);
+  }
   const month = state.currentMonth;
   const receiver = state.members[month - 1];
   const amount = state.monthlyAmount;
@@ -321,6 +379,43 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
           onDismiss={installCard.onDismiss}
           t={t}
         />
+      )}
+
+      <AnnouncementBanner state={state} t={t} />
+
+      {canEdit && pendingClaims && pendingClaims.length > 0 && (
+        <section className="card claims-card" aria-label={t.claimPendingTitle}>
+          <h2 className="section-title">{t.claimPendingTitle} ({pendingClaims.length})</h2>
+          <div className="claims-list">
+            {pendingClaims.map((claim) => {
+              const member = state.members.find((m) => m.id === claim.memberId);
+              const name = member ? member.name : claim.memberId;
+              return (
+                <div key={claim.id} className="claim-row">
+                  {claim.receipt && (
+                    <button type="button" className="claim-thumb-btn" onClick={() => setReceiptToView(claim.receipt)} aria-label={t.viewReceipt}>
+                      <img className="claim-thumb" src={claim.receipt} alt={t.receiptAlt} width="48" height="48" />
+                    </button>
+                  )}
+                  <div className="claim-info">
+                    <span className="claim-name">{name}</span>
+                    <span className="small-muted">
+                      {fill(t.claimPendingLine, { name, amount: formatMoney(claim.amount), currency: t.currencyUnit, month: claim.month })}
+                    </span>
+                  </div>
+                  <div className="claim-actions">
+                    <button type="button" className="primary-btn claim-approve-btn" onClick={() => openApprove(claim)}>
+                      {t.adminApprove}
+                    </button>
+                    <button type="button" className="danger-outline-btn claim-reject-btn" onClick={() => setClaimToReject(claim)}>
+                      {t.adminReject}
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
 
       <StatsCard state={state} t={t} />
@@ -413,6 +508,61 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
           onClear={onClearPayment}
           t={t}
         />
+      )}
+
+      {claimToApprove && (
+        <Modal
+          title={fill(t.claimApproveTitle, { name: (state.members.find((m) => m.id === claimToApprove.memberId)?.name || claimToApprove.memberId) })}
+          onClose={() => setClaimToApprove(null)}
+          onConfirm={confirmApprove}
+          confirmLabel={t.adminApprove}
+          busy={claimBusy}
+          t={t}
+        >
+          <div className="settings-field" style={{ marginBottom: 0 }}>
+            <label htmlFor="claim-approve-amount">{t.claimAmountLabel}</label>
+            <input
+              id="claim-approve-amount"
+              className="settings-input"
+              type="number"
+              min="1"
+              inputMode="numeric"
+              value={approveAmount}
+              disabled={claimBusy}
+              aria-invalid={Boolean(approveError)}
+              onChange={(e) => { setApproveAmount(e.target.value); setApproveError(""); }}
+            />
+            {approveError && <p className="field-error">{approveError}</p>}
+          </div>
+        </Modal>
+      )}
+
+      {claimToReject && (
+        <Modal
+          title={fill(t.claimRejectTitle, { name: (state.members.find((m) => m.id === claimToReject.memberId)?.name || claimToReject.memberId) })}
+          onClose={() => setClaimToReject(null)}
+          onConfirm={confirmReject}
+          confirmLabel={t.adminReject}
+          confirmVariant="danger"
+          busy={claimBusy}
+          t={t}
+        >
+          <p className="modal-text">{t.claimRejectText}</p>
+        </Modal>
+      )}
+
+      {receiptToView && (
+        <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) setReceiptToView(null); }}>
+          <div className="modal-card receipt-full-card" role="dialog" aria-modal="true" aria-label={t.receiptAlt}>
+            <h3 className="modal-title">{t.receiptAlt}</h3>
+            <img className="receipt-full-img" src={receiptToView} alt={t.receiptAlt} />
+            <div className="modal-actions">
+              <button type="button" className="ghost-btn" autoFocus onClick={() => setReceiptToView(null)}>
+                {t.closeAria}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -515,17 +665,27 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                     {paid ? t.statusPaid : t.statusPending}
                   </span>
                 )}
-                <button
-                  type="button"
-                  className="share-row-btn"
-                  aria-label={fill(t.shareMemberLinkAria, { name: member.name })}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onShareMember(member);
-                  }}
-                >
-                  <ShareIcon />
-                </button>
+                <span className="member-row-actions">
+                  <button
+                    type="button"
+                    className="share-row-btn"
+                    aria-label={fill(t.shareMemberLinkAria, { name: member.name })}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onShareMember(member);
+                    }}
+                  >
+                    <ShareIcon />
+                  </button>
+                  <a
+                    className="open-member-link-btn"
+                    href={memberLink(member.id, ledgerId, state.memberToken)}
+                    aria-label={fill(t.openMemberLinkAria, { name: member.name })}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {t.openLink}
+                  </a>
+                </span>
               </div>
             );
           })
@@ -569,12 +729,52 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
   );
 }
 
+function SwapConfirmModal({ a, b, warn, busy, onClose, onConfirm, t }) {
+  return (
+    <Modal
+      title={fill(t.swapConfirmTitle, { a, a2: b })}
+      onClose={onClose}
+      onConfirm={onConfirm}
+      confirmLabel={t.swapTurnsButton}
+      busy={busy}
+      t={t}
+    >
+      <p className="modal-text">{fill(t.swapConfirmText, { a, a2: b })}</p>
+      {warn && <p className="field-error" role="alert">{t.swapWarnPast}</p>}
+    </Modal>
+  );
+}
+
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, fromCache, lang, t }) {
+function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
+  const [swapSelection, setSwapSelection] = useState([]);
+  const [swapBusy, setSwapBusy] = useState(false);
+
+  function toggleSwapSelect(memberId) {
+    setSwapSelection((prev) => {
+      if (prev.includes(memberId)) return prev.filter((id) => id !== memberId);
+      return [...prev.slice(-1), memberId];
+    });
+  }
+
+  const swapMembers = swapSelection
+    .map((id) => state.members.find((m) => m.id === id))
+    .filter(Boolean);
+  const swapAffectsPastOrCurrent = swapMembers.some(
+    (m) => state.members.findIndex((x) => x.id === m.id) + 1 <= state.currentMonth,
+  );
+
+  async function confirmSwap() {
+    if (swapSelection.length !== 2 || swapBusy) return;
+    setSwapBusy(true);
+    const ok = await onSwapTurns(swapSelection[0], swapSelection[1]);
+    setSwapBusy(false);
+    if (ok) setSwapSelection([]);
+  }
 
   function pastMonthLabel(month) {
     const currentIndex = ARABIC_MONTHS.indexOf(state.currentMonthLabel);
@@ -618,9 +818,32 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
             <span className="schedule-month">{fill(t.monthOf, { n: index + 1 })}</span>
             <span className="leader-dots" aria-hidden="true" />
             <span className="schedule-name">{member.name}</span>
+            {canSwap && (
+              <button
+                type="button"
+                className={"ghost-btn swap-select-btn" + (swapSelection.includes(member.id) ? " active" : "")}
+                aria-pressed={swapSelection.includes(member.id)}
+                aria-label={`${t.swapSelect}: ${member.name}`}
+                onClick={() => toggleSwapSelect(member.id)}
+              >
+                {t.swapSelect}
+              </button>
+            )}
           </div>
         ))}
       </section>
+
+      {canSwap && swapSelection.length === 2 && (
+        <SwapConfirmModal
+          a={swapMembers[0]?.name || ""}
+          b={swapMembers[1]?.name || ""}
+          warn={swapAffectsPastOrCurrent}
+          busy={swapBusy}
+          onClose={() => setSwapSelection([])}
+          onConfirm={confirmSwap}
+          t={t}
+        />
+      )}
 
       <section className="history-section">
         <h2 className="section-title history-section-title">
@@ -749,10 +972,43 @@ function Schedule({ state, canEdit, headerProps, onSetPaidForMonth, online, from
 
 // ---------- Member view: "/view?m=<memberId>" ----------
 
-function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, lang, t, ledgerId, showToast }) {
+function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, lang, t, ledgerId, showToast, onCreateClaim }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("m");
+  const [myClaim, setMyClaim] = useState(null);
+  const [claimFormOpen, setClaimFormOpen] = useState(false);
+  const [claimAmount, setClaimAmount] = useState("");
+  const [claimFile, setClaimFile] = useState(null);
+  const [claimBusy, setClaimBusy] = useState(false);
+  const [claimError, setClaimError] = useState("");
+  const receiptInputRef = useRef(null);
+
+  useEffect(() => {
+    if (!wanted) return undefined;
+    return subscribePaymentClaim(ledgerId, wanted, state.currentMonth, setMyClaim, () => setMyClaim(null));
+  }, [ledgerId, wanted, state.currentMonth]);
+
+  async function submitClaim() {
+    if (!wanted || claimBusy) return;
+    const value = Number(claimAmount);
+    const remainingAmt = Math.max(0, (Number(state.monthlyAmount) || 0) - memberPaidAmount(state, wanted, state.currentMonth));
+    if (claimAmount.trim() === "" || !Number.isFinite(value) || value <= 0 || value > remainingAmt) {
+      setClaimError(t.errPaymentAmount);
+      return;
+    }
+    setClaimBusy(true);
+    setClaimError("");
+    const result = await onCreateClaim({ memberId: wanted, month: state.currentMonth, amount: value, file: claimFile });
+    setClaimBusy(false);
+    if (result.ok) {
+      setClaimFormOpen(false);
+      setClaimFile(null);
+      if (receiptInputRef.current) receiptInputRef.current.value = "";
+    } else {
+      setClaimError(result.errorText || t.writeError);
+    }
+  }
   const tokenInLink = params.get("k");
   // Token gate: once a ledger has a memberToken, a missing/mismatched k
   // shows no member data at all. Ledgers without a token yet (family
@@ -835,6 +1091,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
       <OfflineBanner online={online} fromCache={fromCache} t={t} />
       {loadError && <ErrorBanner onRetry={onRetry} t={t} />}
       {needsSetup && <DemoBanner t={t} />}
+      <AnnouncementBanner state={state} t={t} />
 
       <section className="card slip-card">
         <p className="small-muted">{fill(t.memberSlipLabel, { name: member.name })}</p>
@@ -888,7 +1145,74 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
             {info.text}
           </p>
         )}
+        {!paidThisMonth && myClaim?.status === "pending" && (
+          <p className="chip chip-partial claim-state-chip" role="status">{t.claimPendingState}</p>
+        )}
+        {!paidThisMonth && myClaim?.status === "approved" && (
+          <p className="chip chip-paid claim-state-chip" role="status">{t.claimApprovedState}</p>
+        )}
+        {!paidThisMonth && myClaim?.status === "rejected" && (
+          <p className="small-muted" role="status">{t.claimRejectedState}</p>
+        )}
+        {!paidThisMonth && (!myClaim || myClaim.status === "rejected") && (
+          <div className="claim-member-action">
+            <button
+              type="button"
+              className="primary-btn claim-paid-btn"
+              onClick={() => {
+                setClaimAmount(String(Math.max(0, state.monthlyAmount - paidAmtThisMonth)));
+                setClaimError("");
+                setClaimFormOpen(true);
+              }}
+            >
+              {t.claimPaidButton}
+            </button>
+          </div>
+        )}
+        {paidThisMonth && myClaim?.status === "approved" && (
+          <p className="chip chip-paid claim-state-chip" role="status">{t.claimApprovedState}</p>
+        )}
       </section>
+
+      {claimFormOpen && (
+        <Modal
+          title={t.claimPaidButton}
+          onClose={() => setClaimFormOpen(false)}
+          onConfirm={submitClaim}
+          confirmLabel={t.claimSendButton}
+          busy={claimBusy}
+          t={t}
+        >
+          <div className="settings-field">
+            <label htmlFor="member-claim-amount">{t.claimAmountLabel}</label>
+            <input
+              id="member-claim-amount"
+              className="settings-input"
+              type="number"
+              min="1"
+              inputMode="numeric"
+              value={claimAmount}
+              disabled={claimBusy}
+              aria-invalid={Boolean(claimError)}
+              onChange={(e) => { setClaimAmount(e.target.value); setClaimError(""); }}
+            />
+          </div>
+          <div className="settings-field" style={{ marginBottom: 0 }}>
+            <label htmlFor="member-claim-receipt">{t.claimReceiptLabel}</label>
+            <input
+              id="member-claim-receipt"
+              ref={receiptInputRef}
+              className="settings-input"
+              type="file"
+              accept="image/*"
+              disabled={claimBusy}
+              onChange={(e) => { setClaimFile(e.target.files?.[0] || null); setClaimError(""); }}
+            />
+            <p className="small-muted" style={{ margin: 0 }}>{t.claimReceiptHint}</p>
+            {claimError && <p className="field-error" role="alert">{claimError}</p>}
+          </div>
+        </Modal>
+      )}
 
       <PushRemindersCard ledgerId={ledgerId} memberId={member.id} lang={lang} t={t} showToast={showToast} />
 
@@ -1885,9 +2209,129 @@ function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger,
   );
 }
 
+function AnnouncementSettingsSection({ state, onSave, t }) {
+  const [value, setValue] = useState(typeof state.announcement === "string" ? state.announcement : "");
+  const [busy, setBusy] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const [prevAnnouncement, setPrevAnnouncement] = useState(typeof state.announcement === "string" ? state.announcement : "");
+  const currentAnnouncement = typeof state.announcement === "string" ? state.announcement : "";
+  if (currentAnnouncement !== prevAnnouncement) {
+    setPrevAnnouncement(currentAnnouncement);
+    if (!dirty) setValue(currentAnnouncement);
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    const ok = await onSave(value);
+    setBusy(false);
+    if (ok) setDirty(false);
+  }
+
+  return (
+    <section className="card settings-card settings-area-announcement">
+      <h3 className="settings-section-title">{t.announcementTitle}</h3>
+      <form onSubmit={submit}>
+        <div className="settings-field">
+          <label htmlFor="announcement-text">{t.announcementLabel}</label>
+          <textarea
+            id="announcement-text"
+            className="settings-input announcement-input"
+            rows="3"
+            maxLength="1000"
+            placeholder={t.announcementPlaceholder}
+            value={value}
+            disabled={busy}
+            onChange={(e) => { setDirty(true); setValue(e.target.value); }}
+          />
+        </div>
+        <button type="submit" className="primary-btn settings-save-btn" disabled={busy}>
+          {t.saveData}
+        </button>
+      </form>
+    </section>
+  );
+}
+
+function CoManagersSection({ state, onSave, t }) {
+  const emails = normalizeCoManagerEmails(state.coManagerEmails);
+  const [draft, setDraft] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function add(e) {
+    e.preventDefault();
+    const email = draft.trim().toLowerCase();
+    if (!email.includes("@")) {
+      setError(t.errCoManagerEmail);
+      return;
+    }
+    setBusy(true);
+    const ok = await onSave([...emails, email]);
+    setBusy(false);
+    if (ok) { setDraft(""); setError(""); }
+    else setError(t.errCoManagerEmail);
+  }
+
+  async function remove(email) {
+    if (busy) return;
+    setBusy(true);
+    await onSave(emails.filter((e) => e !== email));
+    setBusy(false);
+  }
+
+  return (
+    <section className="card settings-card settings-area-comanagers">
+      <h3 className="settings-section-title">{t.coManagerTitle}</h3>
+      <p className="small-muted">{t.coManagerNote}</p>
+      {emails.length === 0 ? (
+        <p className="empty-text">{t.coManagerEmpty}</p>
+      ) : (
+        <div className="comanager-list">
+          {emails.map((email) => (
+            <div key={email} className="comanager-row">
+              <span dir="ltr" className="comanager-email">{email}</span>
+              <button
+                type="button"
+                className="danger-outline-btn comanager-remove-btn"
+                aria-label={fill(t.coManagerRemoveAria, { email })}
+                disabled={busy}
+                onClick={() => remove(email)}
+              >
+                ×
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <form onSubmit={add} noValidate>
+        <div className="settings-field">
+          <label htmlFor="comanager-email">{t.coManagerLabel}</label>
+          <input
+            id="comanager-email"
+            className="settings-input"
+            type="email"
+            dir="ltr"
+            value={draft}
+            disabled={busy}
+            aria-invalid={Boolean(error)}
+            onChange={(e) => { setDraft(e.target.value); setError(""); }}
+          />
+          {error && <p className="field-error">{error}</p>}
+        </div>
+        <button type="submit" className="primary-btn settings-save-btn" disabled={busy}>
+          {t.coManagerAdd}
+        </button>
+      </form>
+    </section>
+  );
+}
+
 function Settings({
   state,
   isOwner,
+  isCoManager,
   userUid,
   canEdit,
   online,
@@ -1908,6 +2352,8 @@ function Settings({
   onCreateLedger,
   onDeleteLedger,
   onRequestUpgrade,
+  onSetAnnouncement,
+  onSetCoManagers,
   userEmail,
   ledgerId,
   themePreference,
@@ -1951,7 +2397,7 @@ function Settings({
     );
   }
 
-  if (!isOwner) {
+  if (!isOwner && !isCoManager) {
     return (
       <div className="page page-settings page-enter" key={location.pathname}>
         <Header state={state} {...headerProps} />
@@ -2192,12 +2638,20 @@ function Settings({
           <button
             type="button"
             className="danger-outline-btn"
-            disabled={!canEdit}
+            disabled={!canEdit || !isOwner}
             onClick={openReset}
           >
             {t.resetLedgerButton}
           </button>
         </section>
+
+        {isOwner && (
+          <AnnouncementSettingsSection state={state} onSave={onSetAnnouncement} t={t} />
+        )}
+
+        {isOwner && (
+          <CoManagersSection state={state} onSave={onSetCoManagers} t={t} />
+        )}
 
         <BackupSection
           state={state}
@@ -2590,7 +3044,13 @@ export default function App() {
   }, [showToast, t]);
 
   const isOwner = Boolean(user && state && state.ownerUid && user.uid === state.ownerUid);
-  const canEdit = isOwner && online && !fromCache;
+  const isCoManager = Boolean(user && state && !isOwner && isCoManagerEmail(state, user.email));
+  const canEdit = (isOwner || isCoManager) && online && !fromCache;
+  const [pendingClaims, setPendingClaims] = useState([]);
+
+  useEffect(() => {
+    return subscribePendingPaymentClaims(ledgerId, setPendingClaims, () => setPendingClaims([]));
+  }, [ledgerId]);
   const authMode = !user ? "out" : "in";
 
   async function handleSignIn() {
@@ -2773,6 +3233,87 @@ export default function App() {
     }
   }
 
+  async function handleCreateClaim({ memberId, month, amount, file }) {
+    try {
+      let receipt;
+      if (file) {
+        try {
+          receipt = await compressReceiptImage(file);
+        } catch (err) {
+          return {
+            ok: false,
+            errorText: err?.code === "receipt-too-large" ? t.claimReceiptTooLarge : t.claimReceiptInvalid,
+          };
+        }
+      }
+      await createPaymentClaim({ ledgerId, memberId, month, amount, receipt });
+      showToast(t.claimCreatedToast);
+      return { ok: true };
+    } catch {
+      return { ok: false, errorText: t.writeError };
+    }
+  }
+
+  async function handleApproveClaim(claim, amount) {
+    if (!canEdit) return false;
+    try {
+      await approvePaymentClaim(claim, amount);
+      showToast(t.claimApprovedToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleRejectClaim(claim) {
+    if (!canEdit) return false;
+    try {
+      await rejectPaymentClaim(claim);
+      showToast(t.claimRejectedToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleSwapTurns(firstId, secondId) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await swapMemberTurns(firstId, secondId, ledgerId);
+      showToast(t.swapDoneToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleSetAnnouncement(text) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await setAnnouncement(text, ledgerId);
+      showToast(t.announcementSaved);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleSetCoManagers(emails) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await setCoManagerEmails(emails, ledgerId);
+      showToast(t.coManagerSaved);
+      return true;
+    } catch {
+      showToast(t.errCoManagerEmail);
+      return false;
+    }
+  }
+
   async function handleDeleteLedger(id) {
     if (!user) return false;
     if (id === ledgerId) return false;
@@ -2793,7 +3334,7 @@ export default function App() {
   function handleShareMember(member) {
     shareOrCopy(
       memberLink(member.id, ledgerId, state?.memberToken),
-      fill(t.copyMemberLink, { name: member.name }),
+      t.linkCopied,
       showToast,
       t.writeError,
     );
@@ -2884,6 +3425,9 @@ export default function App() {
                 t={t}
                 installCard={installCard}
                 ledgerId={ledgerId}
+                pendingClaims={pendingClaims}
+                onApproveClaim={handleApproveClaim}
+                onRejectClaim={handleRejectClaim}
               />
             }
           />
@@ -2910,6 +3454,8 @@ export default function App() {
               <Schedule
                 state={state}
                 canEdit={canEdit}
+                canSwap={isOwner && canEdit}
+                onSwapTurns={handleSwapTurns}
                 online={online}
                 fromCache={fromCache}
                 headerProps={headerProps}
@@ -2926,6 +3472,7 @@ export default function App() {
                 key={ledgerId}
                 state={state}
                 isOwner={isOwner}
+                isCoManager={isCoManager}
                 userUid={user?.uid || ""}
                 canEdit={canEdit}
                 online={online}
@@ -2946,6 +3493,8 @@ export default function App() {
                 onCreateLedger={handleCreateLedger}
                 onDeleteLedger={handleDeleteLedger}
                 onRequestUpgrade={handleRequestUpgrade}
+                onSetAnnouncement={handleSetAnnouncement}
+                onSetCoManagers={handleSetCoManagers}
                 userEmail={user?.email || ""}
                 ledgerId={ledgerId}
                 themePreference={theme.preference}
@@ -2985,6 +3534,7 @@ export default function App() {
                 t={t}
                 ledgerId={ledgerId}
                 showToast={showToast}
+                onCreateClaim={handleCreateClaim}
               />
             }
           />
@@ -3015,6 +3565,9 @@ export default function App() {
                 t={t}
                 installCard={installCard}
                 ledgerId={ledgerId}
+                pendingClaims={pendingClaims}
+                onApproveClaim={handleApproveClaim}
+                onRejectClaim={handleRejectClaim}
               />
             }
           />

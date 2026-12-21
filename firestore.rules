@@ -22,6 +22,17 @@ service cloud.firestore {
              .hasOnly(['ownerUid', 'ownerEmail', 'plan', 'memberToken', 'createdAt', 'lastUpdated']);
       allow delete: if request.auth != null
         && resource.data.get('ownerUid', '') == request.auth.uid;
+      // Co-manager (Stage 23): a signed-in user whose email is listed in
+      // coManagerEmails may edit payments/members etc. on this ledger, but
+      // may NOT delete it (delete below is owner-only), change the plan,
+      // change coManagerEmails (owner-only settings), transfer ownership,
+      // or change the announcement (owner-only settings).
+      allow update: if request.auth != null
+        && request.auth.token.email in resource.data.get('coManagerEmails', [])
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['name', 'monthlyAmount', 'currentMonth',
+               'currentMonthLabel', 'dueMode', 'dueDay', 'dueDate',
+               'members', 'payments', 'log', 'lastUpdated']);
       // Owner-admin plan activation (Stage 22): the admin may flip only
       // the plan fields (plus the audit log entry and lastUpdated).
       allow update: if request.auth != null
@@ -45,6 +56,48 @@ service cloud.firestore {
     match /subscriptions/{subId} {
       allow create, update: if request.resource.data.keys().hasOnly(['ledgerId', 'memberId', 'token', 'lang', 'createdAt', 'lastSent']) && request.resource.data.ledgerId is string && request.resource.data.memberId is string && request.resource.data.token is string && request.resource.data.token.size() > 20 && request.resource.data.token.size() < 500;
       allow read, delete: if request.auth != null && request.auth.token.email == 'ahmedsamiiv@gmail.com';
+    }
+    match /paymentClaims/{claimId} {
+      // Stage 23 soft trust: a member proves payment from their token
+      // link, but a member token cannot be validated server-side (there
+      // is no per-member server credential), so an unauthenticated create
+      // is allowed with EXACTLY the claim fields, status pending, a
+      // string month/member/ledger id, an amount > 0 not above the
+      // ledger's monthlyAmount (looked up here), and an optional JPEG
+      // data-URL receipt under 700KB. Anyone who knows the (guessable)
+      // claim id {ledgerId}_{memberId}_{month} could craft a pending
+      // claim — it has no effect until the owner/co-manager approves it
+      // and records the payment. Read is public for the same soft reason
+      // as ledgers (the member slip must show pending/approved state);
+      // this exposes the receipt to anyone with the claim id.
+      allow create: if request.resource.data.keys().hasAll(['ledgerId', 'memberId', 'month', 'amount', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['ledgerId', 'memberId', 'month', 'amount', 'status', 'createdAt', 'receipt'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.ledgerId is string
+        && request.resource.data.memberId is string
+        && request.resource.data.memberId.size() > 0
+        && request.resource.data.month is int
+        && request.resource.data.month >= 1
+        && request.resource.data.amount is number
+        && request.resource.data.amount > 0
+        && request.resource.data.amount <= get(/databases/$(database)/documents/ledgers/$(request.resource.data.ledgerId)).data.monthlyAmount
+        && (!request.resource.data.keys().hasAny(['receipt'])
+          || (request.resource.data.receipt is string
+            && request.resource.data.receipt.size() < 700 * 1024
+            && request.resource.data.receipt.matches('data:image/jpeg.*')));
+      allow read: if true;
+      // Approve/reject (and delete) only by the ledger owner or a
+      // co-manager. Only status/approvedAmount/reviewedAt may change;
+      // amount, member, month, createdAt and receipt are immutable here.
+      allow update: if request.auth != null
+        && (get(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId)).data.get('ownerUid', '') == request.auth.uid
+          || request.auth.token.email in get(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId)).data.get('coManagerEmails', []))
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['status', 'approvedAmount', 'reviewedAt'])
+        && request.resource.data.status in ['approved', 'rejected'];
+      allow delete: if request.auth != null
+        && (get(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId)).data.get('ownerUid', '') == request.auth.uid
+          || request.auth.token.email in get(/databases/$(database)/documents/ledgers/$(resource.data.ledgerId)).data.get('coManagerEmails', []));
     }
     match /{document=**} {
       allow read, write: if false;

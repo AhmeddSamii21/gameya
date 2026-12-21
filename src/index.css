@@ -605,7 +605,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 .table-row {
   display: grid;
-  grid-template-columns: 20px 1fr 60px 48px 44px;
+  grid-template-columns: 20px 1fr 60px 48px auto;
   column-gap: 10px;
   row-gap: 8px;
   align-items: center;
@@ -637,7 +637,7 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 
 /* English labels ("Received", "Pending") need wider columns than Arabic. */
 [dir="ltr"] .table-row {
-  grid-template-columns: 20px minmax(0, 1fr) 78px 64px 44px;
+  grid-template-columns: 20px minmax(0, 1fr) 78px 64px auto;
   column-gap: 8px;
 }
 
@@ -1153,6 +1153,23 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
   cursor: pointer;
 }
 
+.member-row-actions { display: flex; align-items: center; gap: 6px; }
+.open-member-link-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  text-decoration: none;
+}
+
 .loading-wrap {
   flex: 1;
   min-height: 60vh;
@@ -1478,12 +1495,12 @@ select.settings-input { cursor: pointer; }
 
   /* Members */
   .table-row {
-    grid-template-columns: 24px 1fr 120px 100px 44px;
+    grid-template-columns: 24px 1fr 120px 100px auto;
     column-gap: 12px;
   }
 
   [dir="ltr"] .table-row {
-    grid-template-columns: 24px minmax(0, 1fr) 96px 84px 44px;
+    grid-template-columns: 24px minmax(0, 1fr) 96px 84px auto;
   }
 
   .body-row { min-height: 56px; }
@@ -2257,3 +2274,29 @@ a.manager-btn {
   font-size: 14px;
   font-weight: 600;
 }
+
+/* Stage 23: announcement, payment claims, swap, co-managers */
+.announcement-banner { border: 1px solid var(--line); background: var(--offline-bg); margin-bottom: 16px; }
+.announcement-title { margin: 0 0 4px; font-family: "Baloo Bhaijaan 2", sans-serif; font-size: 15px; font-weight: 700; color: var(--amber); }
+.announcement-text { margin: 0; font-size: 15px; line-height: 1.8; white-space: pre-wrap; }
+.claims-card { margin-bottom: 16px; }
+.claims-list { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; }
+.claim-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.claim-thumb-btn { border: none; background: none; padding: 0; cursor: pointer; border-radius: 10px; flex-shrink: 0; }
+.claim-thumb { width: 48px; height: 48px; object-fit: cover; border-radius: 10px; border: 1px solid var(--line); display: block; }
+.claim-info { display: flex; flex-direction: column; flex: 1; min-width: 140px; }
+.claim-name { font-weight: 700; }
+.claim-actions { display: flex; gap: 8px; }
+.claim-approve-btn, .claim-reject-btn { padding: 8px 14px; min-height: 40px; }
+.receipt-full-card { max-width: 92vw; }
+.receipt-full-img { width: 100%; max-height: 70vh; object-fit: contain; border-radius: 14px; }
+.claim-state-chip { margin-top: 10px; }
+.claim-member-action { margin-top: 12px; }
+.claim-paid-btn { width: 100%; }
+.swap-select-btn { padding: 6px 10px; min-height: 36px; font-size: 13px; flex-shrink: 0; }
+.swap-select-btn.active { background: var(--primary); color: #FFFFFF; border-color: var(--primary); }
+.announcement-input { min-height: 84px; resize: vertical; }
+.comanager-list { display: flex; flex-direction: column; align-items: flex-start; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.comanager-row { display: inline-flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--primary-tint); }
+.comanager-email { font-size: 14px; white-space: nowrap; min-width: fit-content; word-break: normal; overflow-wrap: normal; }
+.comanager-remove-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; flex: 0 0 auto; }

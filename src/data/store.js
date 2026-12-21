@@ -743,6 +743,8 @@ export function exportBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
       members: state.members,
       payments: state.payments,
       log: validLogEntries(state.log),
+      announcement: typeof state.announcement === "string" ? state.announcement : "",
+      coManagerEmails: normalizeCoManagerEmails(state.coManagerEmails),
     },
   };
 }
@@ -801,6 +803,8 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
       members,
       payments: ledgerData.payments,
       log: restoredLog.slice(-200),
+      announcement: typeof ledgerData.announcement === "string" ? ledgerData.announcement.slice(0, 1000) : "",
+      coManagerEmails: normalizeCoManagerEmails(ledgerData.coManagerEmails),
     };
   }, ledgerId, { allowCreate: true });
 
@@ -1183,4 +1187,237 @@ export async function rejectUpgradeRequestAdmin(request) {
   const uid = request?.id || request?.uid || "";
   if (!uid) throw new Error("طلب الترقية ناقص");
   await setUpgradeRequestStatusAdmin(uid, "rejected");
+}
+
+// --- Stage 23: member claims, swaps, co-managers, announcement -----------
+
+export const MAX_RECEIPT_DATA_URL_LENGTH = 700 * 1024;
+
+export function paymentClaimId(ledgerId, memberId, month) {
+  return `${normalizeLedgerId(ledgerId)}_${memberId}_${month}`;
+}
+
+export function paymentClaimRefFor(ledgerId, memberId, month) {
+  return doc(db, "paymentClaims", paymentClaimId(ledgerId, memberId, month));
+}
+
+export function normalizeCoManagerEmails(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const raw of value) {
+    if (typeof raw !== "string") continue;
+    const email = raw.trim().toLowerCase();
+    if (email && email.includes("@") && !out.includes(email)) out.push(email);
+  }
+  return out;
+}
+
+export function isCoManagerEmail(state, email) {
+  if (!state || !email) return false;
+  return normalizeCoManagerEmails(state.coManagerEmails).includes(String(email).trim().toLowerCase());
+}
+
+export function isOwnerOrCoManager(state, user) {
+  if (!state || !user) return false;
+  if (state.ownerUid && user.uid === state.ownerUid) return true;
+  return isCoManagerEmail(state, user.email);
+}
+
+function normalizeClaimDoc(d) {
+  const data = d.data() || {};
+  return {
+    id: d.id,
+    ledgerId: typeof data.ledgerId === "string" ? data.ledgerId : "",
+    memberId: typeof data.memberId === "string" ? data.memberId : "",
+    month: typeof data.month === "number" ? data.month : 0,
+    amount: typeof data.amount === "number" ? data.amount : 0,
+    approvedAmount: typeof data.approvedAmount === "number" ? data.approvedAmount : null,
+    status: typeof data.status === "string" ? data.status : "pending",
+    createdAt: createdAtMs(data.createdAt),
+    reviewedAt: createdAtMs(data.reviewedAt),
+    receipt: typeof data.receipt === "string" ? data.receipt : "",
+  };
+}
+
+// Compress a receipt image client-side: longest side 1200px, JPEG,
+// stepping quality down until the data URL is under the size cap.
+export async function compressReceiptImage(file) {
+  if (!file || !String(file.type || "").startsWith("image/")) {
+    const err = new Error("صورة غير صالحة");
+    err.code = "receipt-invalid";
+    throw err;
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("صورة غير صالحة"));
+      el.src = url;
+    });
+    const scale = Math.min(1, 1200 / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    canvas.height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    for (const quality of [0.82, 0.7, 0.55, 0.4]) {
+      const dataUrl = canvas.toDataURL("image/jpeg", quality);
+      if (dataUrl.length < MAX_RECEIPT_DATA_URL_LENGTH) return dataUrl;
+    }
+    const err = new Error("صورة الإيصال كبيرة");
+    err.code = "receipt-too-large";
+    throw err;
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+// Create (or, after a rejection, replace) the claim for one member/month.
+// A pending/approved claim is never overwritten. The rules allow this
+// unauthenticated create with exact fields only: a member token cannot be
+// validated server-side, so the amount cap is enforced against the ledger
+// doc in the rules (soft) and again here via the caller's remaining amount.
+export async function createPaymentClaim({ ledgerId, memberId, month, amount, receipt }) {
+  const id = normalizeLedgerId(ledgerId);
+  const cleanMonth = Number(month);
+  const cleanAmount = Number(amount);
+  if (!memberId || !Number.isInteger(cleanMonth) || cleanMonth < 1) throw new Error("طلب الدفع غير صالح");
+  if (!Number.isFinite(cleanAmount) || cleanAmount <= 0) throw new Error("المبلغ غير صالح");
+  if (receipt !== undefined && receipt !== null && receipt !== "") {
+    if (typeof receipt !== "string" || !receipt.startsWith("data:image/jpeg") || receipt.length >= MAX_RECEIPT_DATA_URL_LENGTH) {
+      const err = new Error("صورة الإيصال كبيرة");
+      err.code = "receipt-too-large";
+      throw err;
+    }
+  }
+  const ref = paymentClaimRefFor(id, memberId, cleanMonth);
+  const existing = await getDoc(ref);
+  if (existing.exists() && existing.data()?.status !== "rejected") return false;
+  const data = {
+    ledgerId: id,
+    memberId,
+    month: cleanMonth,
+    amount: cleanAmount,
+    status: "pending",
+    createdAt: Date.now(),
+  };
+  if (receipt) data.receipt = receipt;
+  await setDoc(ref, data);
+  return true;
+}
+
+export function subscribePaymentClaim(ledgerId, memberId, month, onData, onError) {
+  if (!memberId || !Number.isInteger(Number(month))) {
+    onData(null);
+    return () => {};
+  }
+  return onSnapshot(
+    paymentClaimRefFor(ledgerId, memberId, Number(month)),
+    (snap) => onData(snap.exists() ? normalizeClaimDoc(snap) : null),
+    (error) => { if (onError) onError(error); },
+  );
+}
+
+export function subscribePendingPaymentClaims(ledgerId, onData, onError) {
+  const id = normalizeLedgerId(ledgerId);
+  return onSnapshot(
+    query(collection(db, "paymentClaims"), where("ledgerId", "==", id), where("status", "==", "pending")),
+    (snap) => {
+      const claims = snap.docs.map(normalizeClaimDoc);
+      claims.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      onData(claims);
+    },
+    (error) => { if (onError) onError(error); },
+  );
+}
+
+// Approve a claim and record the payment (full or partial for the claim's
+// month) in one transaction, with an audit-log entry on the ledger.
+export async function approvePaymentClaim(claim, approvedAmount) {
+  const id = normalizeLedgerId(claim?.ledgerId);
+  const memberId = claim?.memberId;
+  const month = Number(claim?.month);
+  const entered = Number(approvedAmount);
+  if (!memberId || !Number.isInteger(month) || month < 1 || !Number.isFinite(entered) || entered <= 0) {
+    throw new Error("طلب الدفع غير صالح");
+  }
+  const ledgerRef = ledgerRefFor(id);
+  const claimRef = paymentClaimRefFor(id, memberId, month);
+  await runTransaction(db, async (tx) => {
+    const [ledgerSnap, claimSnap] = await Promise.all([tx.get(ledgerRef), tx.get(claimRef)]);
+    if (!ledgerSnap.exists() || !claimSnap.exists()) throw new Error("طلب الدفع غير موجود");
+    const state = ledgerSnap.data();
+    const member = (state.members || []).find((m) => m.id === memberId);
+    if (!member) throw new Error("العضو مش موجود");
+    const monthly = Number(state.monthlyAmount) || 0;
+    if (!state.payments) state.payments = {};
+    if (!state.payments[month]) state.payments[month] = {};
+    const already = paidAmount(state.payments[month][memberId], monthly);
+    const added = Math.max(0, Math.min(entered, monthly - already));
+    const total = already + added;
+    const full = monthly > 0 && total >= monthly;
+    state.payments[month][memberId] = full ? true : { amount: total };
+    if (full) {
+      delete member.statusNote;
+      delete member.statusTone;
+    }
+    tx.update(ledgerRef, {
+      members: state.members,
+      payments: state.payments,
+      log: withLog(state, logEntry("claim-approve", { memberId, month, amount: added })),
+      lastUpdated: Date.now(),
+    });
+    tx.update(claimRef, { status: "approved", approvedAmount: added, reviewedAt: Date.now() });
+  });
+  return true;
+}
+
+export async function rejectPaymentClaim(claim) {
+  const id = normalizeLedgerId(claim?.ledgerId);
+  await updateDoc(paymentClaimRefFor(id, claim?.memberId, Number(claim?.month)), {
+    status: "rejected",
+    reviewedAt: Date.now(),
+  });
+  return true;
+}
+
+export async function swapMemberTurns(firstId, secondId, ledgerId = DEFAULT_LEDGER_ID) {
+  if (!firstId || !secondId || firstId === secondId) throw new Error("اختر عضوين مختلفين");
+  await mutateLedger((state) => {
+    const a = state.members.findIndex((m) => m.id === firstId);
+    const b = state.members.findIndex((m) => m.id === secondId);
+    if (a === -1 || b === -1) throw new Error("العضو مش موجود");
+    [state.members[a], state.members[b]] = [state.members[b], state.members[a]];
+    return {
+      members: state.members,
+      log: withLog(state, logEntry("swap-turns", { memberId: firstId, otherMemberId: secondId })),
+    };
+  }, ledgerId);
+}
+
+export async function setAnnouncement(text, ledgerId = DEFAULT_LEDGER_ID) {
+  const clean = typeof text === "string" ? text.trim().slice(0, 1000) : "";
+  await mutateLedger((state) => ({
+    announcement: clean,
+    log: withLog(state, logEntry("announcement", {})),
+  }), ledgerId);
+  return true;
+}
+
+export async function setCoManagerEmails(emails, ledgerId = DEFAULT_LEDGER_ID) {
+  const clean = normalizeCoManagerEmails(emails);
+  // Reject any malformed entry instead of silently dropping it.
+  if (Array.isArray(emails) && emails.some((e) => typeof e === "string" && e.trim() && !e.trim().toLowerCase().includes("@"))) {
+    const err = new Error("بريد غير صالح");
+    err.code = "invalid-co-manager-email";
+    throw err;
+  }
+  await mutateLedger((state) => ({
+    coManagerEmails: clean,
+    log: withLog(state, logEntry("co-manager", {})),
+  }), ledgerId);
+  return true;
 }

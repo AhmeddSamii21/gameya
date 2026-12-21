@@ -741,7 +741,7 @@ export function MemberProfile({ state, lang, t, showToast }) {
       </header>
 
       <OfflineBanner online={true} fromCache={false} t={t} />
-      <Link className="settings-home-link profile-back-link" to="/members">
+      <Link className="settings-home-link profile-back-link" to={membersLink}>
         {t.backToMembers}
       </Link>
 
@@ -915,6 +915,11 @@ const LOG_ACTION_KEYS = {
   settings: "logSettings",
   "plan-pro": "logPlanPro",
   "plan-free": "logPlanFree",
+  "claim-approve": "logClaimApprove",
+  "claim-reject": "logClaimReject",
+  "swap-turns": "logSwapTurns",
+  announcement: "logAnnouncement",
+  "co-manager": "logCoManager",
 };
 
 export function AuditLogSection({ state, lang, t }) {
@@ -934,6 +939,7 @@ export function AuditLogSection({ state, lang, t }) {
             const actionText = t[LOG_ACTION_KEYS[entry.action]] || entry.action;
             const parts = [actionText];
             if (entry.memberId && nameById.has(entry.memberId)) parts.push(nameById.get(entry.memberId));
+            if (entry.otherMemberId && nameById.has(entry.otherMemberId)) parts.push(nameById.get(entry.otherMemberId));
             if (entry.month) parts.push(fill(t.monthOf, { n: entry.month }));
             if (typeof entry.amount === "number") parts.push(`${formatMoney(entry.amount)} ${t.currencyUnit}`);
             const when = entry.at

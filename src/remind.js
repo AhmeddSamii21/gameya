@@ -1,8 +1,9 @@
 import { STRINGS, fill, monthLabelForLang } from "./i18n";
+import { memberDueAmount } from "./data/store";
 
 export function buildReminderText(state, member, info, link, lang = "ar") {
   const t = STRINGS[lang] || STRINGS.ar;
-  const amount = state.monthlyAmount.toLocaleString("en-US");
+  const amount = memberDueAmount(state, member).toLocaleString("en-US");
   const receiverName = state.members[state.currentMonth - 1]?.name ?? "";
   const receiverPart = receiverName
     ? fill(t.reminderReceiverPart, { receiver: receiverName })

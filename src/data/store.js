@@ -255,27 +255,194 @@ export async function ensureSeeded(ledgerId = DEFAULT_LEDGER_ID) {
 }
 
 // Amount actually paid for one payment entry: true (legacy full) counts
-// as the whole monthlyAmount, {amount} counts that amount (clamped to
-// 0..monthlyAmount), anything absent/invalid counts as 0.
-export function paidAmount(value, monthlyAmount) {
-  const monthly = Number(monthlyAmount) || 0;
-  if (value === true) return monthly;
+// as the cap passed in, {amount} counts that amount (clamped to the cap
+// plus any stored late fee), anything absent/invalid counts as 0.
+export function paidAmount(value, capAmount) {
+  const cap = Number(capAmount) || 0;
+  if (value === true) return cap;
   if (value && typeof value === "object") {
     const amount = Number(value.amount);
     if (!Number.isFinite(amount) || amount <= 0) return 0;
-    return monthly > 0 ? Math.min(amount, monthly) : amount;
+    const fee = Number(value.lateFee) || 0;
+    const limit = cap + fee;
+    return limit > 0 ? Math.min(amount, limit) : amount;
   }
   return 0;
 }
 
-export function memberPaidAmount(state, memberId, month = state.currentMonth) {
-  return paidAmount(state.payments?.[month]?.[memberId], state.monthlyAmount);
+// --- Stage 24: half shares, late fees, auction ---------------------------
+// A member's share is 1 (missing/invalid = full, old ledgers unchanged)
+// or 0.5. Base due = monthlyAmount * share. The payout pot is the sum of
+// every member's base due (Sum of monthlyAmount * share), less any auction
+// discount when the recipient is this month's auction winner.
+
+export function memberShare(member) {
+  return member && Number(member.share) === 0.5 ? 0.5 : 1;
 }
 
-// A member counts as paid only when the full instalment is covered.
+function resolveMember(state, memberOrId) {
+  if (!state || !Array.isArray(state.members)) return null;
+  if (memberOrId && typeof memberOrId === "object") return memberOrId;
+  return state.members.find((m) => m.id === memberOrId) || null;
+}
+
+export function memberBaseDue(state, memberOrId) {
+  const monthly = Number(state?.monthlyAmount) || 0;
+  return monthly * memberShare(resolveMember(state, memberOrId));
+}
+
+export function computeDueDate(state, today = new Date()) {
+  if (!state || !today || Number.isNaN(today.getTime())) return null;
+  if (state.dueMode === "fixed") {
+    const day = Number(state.dueDay);
+    if (!Number.isInteger(day) || day < 1 || day > 31) return null;
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
+    return new Date(today.getFullYear(), today.getMonth(), Math.min(day, lastDay));
+  }
+  if (state.dueMode === "date" && typeof state.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.dueDate)) {
+    const [year, monthIdx, day] = state.dueDate.split("-").map(Number);
+    const parsed = new Date(year, monthIdx - 1, day);
+    if (parsed.getFullYear() !== year || parsed.getMonth() !== monthIdx - 1 || parsed.getDate() !== day) return null;
+    return parsed;
+  }
+  return null;
+}
+
+export function normalizeLateFee(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return { enabled: false, amount: 0, graceDays: 0 };
+  }
+  const amount = Number(value.amount);
+  const grace = Number(value.graceDays);
+  return {
+    enabled: value.enabled === true,
+    amount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+    graceDays: Number.isInteger(grace) && grace >= 0 && grace <= 365 ? grace : 0,
+  };
+}
+
+// Late fee only ever applies to the current month (never retroactive to
+// past months): past the due date by more than graceDays.
+export function applicableLateFee(state, month = state?.currentMonth, today = new Date()) {
+  if (!state || month !== state.currentMonth) return 0;
+  const cfg = normalizeLateFee(state.lateFee);
+  if (!cfg.enabled || cfg.amount <= 0) return 0;
+  const due = computeDueDate(state, today);
+  if (!due) return 0;
+  const todayMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+  const diffDays = Math.round((todayMidnight - due) / (1000 * 60 * 60 * 24));
+  return diffDays > cfg.graceDays ? cfg.amount : 0;
+}
+
+export function memberDueAmount(state, memberOrId, month = state?.currentMonth, _today) {
+  const member = resolveMember(state, memberOrId);
+  const base = memberBaseDue(state, member);
+  const entry = member ? state.payments?.[month]?.[member.id] : undefined;
+  let fee = 0;
+  if (entry === true) fee = 0;
+  else if (entry && typeof entry === "object" && Number(entry.lateFee) > 0) fee = Number(entry.lateFee);
+  else fee = applicableLateFee(state, month, _today);
+  return base + fee;
+}
+
+export function totalDueAmount(state, month = state?.currentMonth) {
+  if (!state || !Array.isArray(state.members)) return 0;
+  return state.members.reduce((sum, m) => sum + memberDueAmount(state, m, month), 0);
+}
+
+export function normalizeAuction(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (!Number.isInteger(value.month) || value.month < 1) return null;
+  const bids = (Array.isArray(value.bids) ? value.bids : [])
+    .filter((b) => b && typeof b.memberId === "string" && Number.isFinite(Number(b.amount)) && Number(b.amount) > 0)
+    .map((b) => ({ memberId: b.memberId, amount: Number(b.amount), at: typeof b.at === "string" ? b.at : new Date(0).toISOString() }));
+  return {
+    month: value.month,
+    bids,
+    winnerId: typeof value.winnerId === "string" && value.winnerId ? value.winnerId : null,
+  };
+}
+
+export function auctionForCurrent(state) {
+  const auction = normalizeAuction(state?.auction);
+  if (!auction || auction.month !== state.currentMonth) return null;
+  return auction;
+}
+
+export function auctionWinnerMember(state) {
+  const auction = auctionForCurrent(state);
+  if (!auction || !auction.winnerId) return null;
+  return (state.members || []).find((m) => m.id === auction.winnerId) || null;
+}
+
+export function auctionDiscount(state) {
+  const auction = auctionForCurrent(state);
+  const winner = auctionWinnerMember(state);
+  if (!auction || !winner) return 0;
+  const amounts = auction.bids.filter((b) => b.memberId === winner.id).map((b) => b.amount);
+  return amounts.length ? Math.max(...amounts) : 0;
+}
+
+export function totalBaseDueAmount(state) {
+  if (!state || !Array.isArray(state.members)) return 0;
+  return state.members.reduce((sum, m) => sum + memberBaseDue(state, m), 0);
+}
+
+export function payoutAmount(state, memberOrId, applyAuctionDiscount = false) {
+  if (!state || !Array.isArray(state.members)) return 0;
+  const member = memberOrId !== undefined && memberOrId !== null
+    ? resolveMember(state, memberOrId)
+    : (auctionWinnerMember(state) || state.members[state.currentMonth - 1] || null);
+  // Pot = sum of member dues (monthlyAmount * share for each member),
+  // e.g. 1000 x 3 with one half share = 2500, not monthlyAmount * count.
+  const base = totalBaseDueAmount(state);
+  const winner = auctionWinnerMember(state);
+  const noMemberArg = memberOrId === undefined || memberOrId === null;
+  if (winner && member && member.id === winner.id && (noMemberArg || applyAuctionDiscount)) {
+    return Math.max(0, base - auctionDiscount(state));
+  }
+  return base;
+}
+
+// Entry to store for a given accumulated total: legacy true when the fee
+// is zero (old ledgers unchanged), {amount, lateFee} when full with fee.
+function entryForTotal(state, member, month, total) {
+  const base = memberBaseDue(state, member);
+  const fee = applicableLateFee(state, month);
+  const due = base + fee;
+  if (total >= due && due > 0) {
+    return fee > 0 ? { amount: due, lateFee: fee } : true;
+  }
+  return { amount: total };
+}
+
+export function memberPaidAmount(state, memberId, month = state.currentMonth) {
+  const member = resolveMember(state, memberId);
+  const base = memberBaseDue(state, member);
+  const entry = state.payments?.[month]?.[memberId];
+  if (entry === true) return base;
+  if (entry && typeof entry === "object") {
+    const amount = Number(entry.amount);
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    const fee = Number(entry.lateFee) > 0 ? Number(entry.lateFee) : applicableLateFee(state, month);
+    return Math.min(amount, base + fee);
+  }
+  return 0;
+}
+
+// A member counts as paid only when the full instalment (share due plus
+// any current late fee) is covered. Legacy true always counts as paid.
+export function isFullPaid(state, memberId, month = state.currentMonth) {
+  const entry = state.payments?.[month]?.[memberId];
+  if (entry === true) return true;
+  const due = memberDueAmount(state, memberId, month);
+  return due > 0 && memberPaidAmount(state, memberId, month) >= due;
+}
+
+// Backward-compatible alias kept for internal/external callers.
 export function isPartialPaid(state, memberId, month = state.currentMonth) {
   const amount = memberPaidAmount(state, memberId, month);
-  return amount > 0 && amount < (Number(state.monthlyAmount) || 0);
+  return amount > 0 && !isFullPaid(state, memberId, month);
 }
 
 // --- Member phones -------------------------------------------------------
@@ -321,10 +488,60 @@ function logEntry(action, extra = {}) {
 // two quick writes cannot read the same old copy and overwrite each other.
 // The mutator changes the given state and returns the fields to save,
 // or null when there is nothing to save.
+const AUTO_BACKUP_LIMIT_BYTES = 800 * 1024;
+function autoBackupKey(ledgerId) {
+  return `gameya-auto-backups-${normalizeLedgerId(ledgerId)}`;
+}
+function autoBackupSkippedKey(ledgerId) {
+  return `gameya-auto-backup-skipped-${normalizeLedgerId(ledgerId)}`;
+}
+export function listAutoBackups(ledgerId = DEFAULT_LEDGER_ID) {
+  try {
+    const raw = localStorage.getItem(autoBackupKey(ledgerId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((b) => b && b.ledger && typeof b.ledger === "object");
+  } catch {
+    return [];
+  }
+}
+export function autoBackupSkippedAt(ledgerId = DEFAULT_LEDGER_ID) {
+  try {
+    return localStorage.getItem(autoBackupSkippedKey(ledgerId)) || "";
+  } catch {
+    return "";
+  }
+}
+// Owner mutation snapshot: keep the last 3 rotating snapshots locally.
+// Snapshots over 800KB are skipped (and noted for the settings list).
+export function saveAutoBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
+  if (!state || typeof state !== "object") return false;
+  try {
+    const backup = exportBackup(state, ledgerId);
+    const at = new Date().toISOString();
+    const item = { at, size: 0, exportedAt: backup.exportedAt, ledgerId: backup.ledgerId, ledger: backup.ledger };
+    const raw = JSON.stringify(item);
+    const bytes = typeof TextEncoder !== "undefined" ? new TextEncoder().encode(raw).length : raw.length;
+    item.size = bytes;
+    if (bytes > AUTO_BACKUP_LIMIT_BYTES) {
+      try { localStorage.setItem(autoBackupSkippedKey(ledgerId), at); } catch { /* ignore */ }
+      return false;
+    }
+    const next = [item, ...listAutoBackups(ledgerId)].slice(0, 3);
+    localStorage.setItem(autoBackupKey(ledgerId), JSON.stringify(next));
+    try { localStorage.removeItem(autoBackupSkippedKey(ledgerId)); } catch { /* ignore */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function mutateLedger(mutator, ledgerId = DEFAULT_LEDGER_ID, { allowCreate = false } = {}) {
   const id = normalizeLedgerId(ledgerId);
   const ref = ledgerRefFor(id);
-  return runTransaction(db, async (tx) => {
+  let snapshotCandidate = null;
+  await runTransaction(db, async (tx) => {
     const snap = await tx.get(ref);
     const exists = snap.exists();
     // The family ledger keeps its legacy create-from-seed behavior.
@@ -336,23 +553,28 @@ async function mutateLedger(mutator, ledgerId = DEFAULT_LEDGER_ID, { allowCreate
     const state = exists ? snap.data() : seedState();
     const updates = mutator(state);
     if (!updates) return;
+    snapshotCandidate = { ...state, ...updates, lastUpdated: Date.now() };
     if (exists) {
       tx.update(ref, { ...updates, lastUpdated: Date.now() });
     } else {
       tx.set(ref, { ...state, ...updates, lastUpdated: Date.now() });
     }
   });
+  // Stage 24 auto-backup: only the ledger owner's own mutations snapshot.
+  if (snapshotCandidate && snapshotCandidate.ownerUid && auth.currentUser && auth.currentUser.uid === snapshotCandidate.ownerUid) {
+    saveAutoBackup(snapshotCandidate, id);
+  }
 }
 
 export async function markPaid(memberId, ledgerId = DEFAULT_LEDGER_ID) {
   await mutateLedger((state) => {
     const month = state.currentMonth;
+    const member = state.members.find((m) => m.id === memberId);
     if (!state.payments) state.payments = {};
     if (!state.payments[month]) state.payments[month] = {};
-    state.payments[month][memberId] = true;
+    state.payments[month][memberId] = entryForTotal(state, member, month, memberDueAmount(state, member, month));
 
     // Once paid, the old unpaid note no longer applies.
-    const member = state.members.find((m) => m.id === memberId);
     if (member) {
       delete member.statusNote;
       delete member.statusTone;
@@ -361,7 +583,7 @@ export async function markPaid(memberId, ledgerId = DEFAULT_LEDGER_ID) {
     return {
       members: state.members,
       payments: state.payments,
-      log: withLog(state, logEntry("pay", { memberId, month, amount: state.monthlyAmount })),
+      log: withLog(state, logEntry("pay", { memberId, month, amount: memberDueAmount(state, member, month) })),
     };
   }, ledgerId);
 }
@@ -377,15 +599,15 @@ export async function recordPayment(memberId, enteredAmount, ledgerId = DEFAULT_
     const member = state.members.find((m) => m.id === memberId);
     if (!member) throw new Error("العضو مش موجود");
     const month = state.currentMonth;
-    const monthly = Number(state.monthlyAmount) || 0;
+    const due = memberDueAmount(state, member, month);
     if (!state.payments) state.payments = {};
     if (!state.payments[month]) state.payments[month] = {};
-    const already = paidAmount(state.payments[month][memberId], monthly);
-    let added = Math.min(entered, monthly - already);
+    const already = memberPaidAmount(state, memberId, month);
+    let added = Math.min(entered, due - already);
     if (added <= 0) return null;
     const total = already + added;
-    const full = total >= monthly;
-    state.payments[month][memberId] = full ? true : { amount: total };
+    const full = total >= due;
+    state.payments[month][memberId] = entryForTotal(state, member, month, total);
     if (full) {
       delete member.statusNote;
       delete member.statusTone;
@@ -439,6 +661,8 @@ export async function updateSettings({
   dueMode,
   dueDay,
   dueDate,
+  lateFee,
+  autoAdvance,
 }, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
@@ -502,6 +726,9 @@ export async function updateSettings({
       dueMode: cleanDueMode,
       dueDay: cleanDueDay,
       dueDate: cleanDueDate,
+      // Stage 24: preserved unless the caller explicitly passes them.
+      lateFee: lateFee === undefined ? normalizeLateFee(state.lateFee) : normalizeLateFee(lateFee),
+      autoAdvance: autoAdvance === undefined ? state.autoAdvance === true : autoAdvance === true,
       log: withLog(state, logEntry("settings", { month })),
     };
   }, ledgerId);
@@ -528,6 +755,20 @@ export async function updateMemberPhone(id, phone, ledgerId = DEFAULT_LEDGER_ID)
     if (clean) member.phone = clean;
     else delete member.phone;
     return { members: state.members, log: withLog(state, logEntry("settings", { memberId: id })) };
+  }, ledgerId);
+  return true;
+}
+
+// Stage 24: owner-only in the UI; share is 1 (full) or 0.5 (half).
+export async function updateMemberShare(id, share, ledgerId = DEFAULT_LEDGER_ID) {
+  const clean = Number(share) === 0.5 ? 0.5 : 1;
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === id);
+    if (!member) throw new Error("العضو مش موجود");
+    if (memberShare(member) === clean) return null;
+    if (clean === 1) delete member.share;
+    else member.share = 0.5;
+    return { members: state.members, log: withLog(state, logEntry("share", { memberId: id, share: clean })) };
   }, ledgerId);
   return true;
 }
@@ -594,7 +835,7 @@ export async function setPaid(id, paid, ledgerId = DEFAULT_LEDGER_ID) {
     if (!state.payments) state.payments = {};
     if (!state.payments[month]) state.payments[month] = {};
     if (paid) {
-      state.payments[month][id] = true;
+      state.payments[month][id] = entryForTotal(state, member, month, memberDueAmount(state, member, month));
       delete member.statusNote;
       delete member.statusTone;
     } else {
@@ -608,7 +849,7 @@ export async function setPaid(id, paid, ledgerId = DEFAULT_LEDGER_ID) {
         logEntry(paid ? "pay" : "undo", {
           memberId: id,
           month,
-          ...(paid ? { amount: state.monthlyAmount } : {}),
+          ...(paid ? { amount: memberDueAmount(state, member, month) } : {}),
         }),
       ),
     };
@@ -642,7 +883,7 @@ export async function setPaidForMonth(month, memberId, paid, ledgerId = DEFAULT_
         logEntry(paid ? "pay" : "undo", {
           memberId,
           month,
-          ...(paid ? { amount: state.monthlyAmount } : {}),
+          ...(paid ? { amount: memberDueAmount(state, member, month) } : {}),
         }),
       ),
     };
@@ -717,8 +958,7 @@ export const signOutUser = signOutManager;
 
 // Small helpers used by several screens.
 export function isPaid(state, memberId, month = state.currentMonth) {
-  const monthly = Number(state.monthlyAmount) || 0;
-  return monthly > 0 && memberPaidAmount(state, memberId, month) >= monthly;
+  return isFullPaid(state, memberId, month);
 }
 
 export function formatMoney(amount) {
@@ -745,6 +985,9 @@ export function exportBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
       log: validLogEntries(state.log),
       announcement: typeof state.announcement === "string" ? state.announcement : "",
       coManagerEmails: normalizeCoManagerEmails(state.coManagerEmails),
+      lateFee: normalizeLateFee(state.lateFee),
+      autoAdvance: state.autoAdvance === true,
+      auction: normalizeAuction(state.auction),
     },
   };
 }
@@ -784,8 +1027,15 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
   const members = ledgerData.members.map((m) => {
     const clean = { ...m };
     if (typeof clean.phone !== "string") delete clean.phone;
+    if (Number(clean.share) === 0.5) clean.share = 0.5;
+    else delete clean.share;
     return clean;
   });
+  const restoredAuction = normalizeAuction(ledgerData.auction);
+  if (restoredAuction) {
+    restoredAuction.bids = restoredAuction.bids.filter((b) => members.some((m) => m.id === b.memberId));
+    if (restoredAuction.winnerId && !members.some((m) => m.id === restoredAuction.winnerId)) restoredAuction.winnerId = null;
+  }
   // Keep the backup's log only when it is an array of objects; anything
   // else (or a missing log) becomes []. The restore itself is then logged.
   const restoredLog = validLogEntries(ledgerData.log);
@@ -805,6 +1055,9 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
       log: restoredLog.slice(-200),
       announcement: typeof ledgerData.announcement === "string" ? ledgerData.announcement.slice(0, 1000) : "",
       coManagerEmails: normalizeCoManagerEmails(ledgerData.coManagerEmails),
+      lateFee: normalizeLateFee(ledgerData.lateFee),
+      autoAdvance: ledgerData.autoAdvance === true,
+      auction: restoredAuction,
     };
   }, ledgerId, { allowCreate: true });
 
@@ -1352,14 +1605,14 @@ export async function approvePaymentClaim(claim, approvedAmount) {
     const state = ledgerSnap.data();
     const member = (state.members || []).find((m) => m.id === memberId);
     if (!member) throw new Error("العضو مش موجود");
-    const monthly = Number(state.monthlyAmount) || 0;
+    const due = memberDueAmount(state, member, month);
     if (!state.payments) state.payments = {};
     if (!state.payments[month]) state.payments[month] = {};
-    const already = paidAmount(state.payments[month][memberId], monthly);
-    const added = Math.max(0, Math.min(entered, monthly - already));
+    const already = memberPaidAmount(state, memberId, month);
+    const added = Math.max(0, Math.min(entered, due - already));
     const total = already + added;
-    const full = monthly > 0 && total >= monthly;
-    state.payments[month][memberId] = full ? true : { amount: total };
+    const full = due > 0 && total >= due;
+    state.payments[month][memberId] = full ? entryForTotal(state, member, month, total) : { amount: total };
     if (full) {
       delete member.statusNote;
       delete member.statusTone;
@@ -1404,6 +1657,54 @@ export async function setAnnouncement(text, ledgerId = DEFAULT_LEDGER_ID) {
     announcement: clean,
     log: withLog(state, logEntry("announcement", {})),
   }), ledgerId);
+  return true;
+}
+
+// --- Stage 24 auction (current month only) --------------------------------
+export async function addAuctionBid(memberId, amount, ledgerId = DEFAULT_LEDGER_ID) {
+  const cleanAmount = Number(amount);
+  if (!memberId || !Number.isFinite(cleanAmount) || cleanAmount <= 0) throw new Error("المبلغ غير صالح");
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === memberId);
+    if (!member) throw new Error("العضو مش موجود");
+    let auction = auctionForCurrent(state);
+    if (!auction) auction = { month: state.currentMonth, bids: [], winnerId: null };
+    auction.bids.push({ memberId, amount: cleanAmount, at: new Date().toISOString() });
+    // Approving a fresh winner later re-derives the discount; a new bid
+    // after a win does not silently change the approved winner.
+    return {
+      auction,
+      log: withLog(state, logEntry("auction-bid", { memberId, month: state.currentMonth, amount: cleanAmount })),
+    };
+  }, ledgerId);
+  return true;
+}
+
+export async function approveAuctionWinner(memberId, ledgerId = DEFAULT_LEDGER_ID) {
+  await mutateLedger((state) => {
+    const auction = auctionForCurrent(state);
+    if (!auction || !auction.bids.length) throw new Error("مفيش مزايدات");
+    const candidates = memberId ? auction.bids.filter((b) => b.memberId === memberId) : auction.bids;
+    if (!candidates.length) throw new Error("العضو مش موجود");
+    const best = [...candidates].sort((a, b) => b.amount - a.amount)[0];
+    auction.winnerId = best.memberId;
+    return {
+      auction,
+      log: withLog(state, logEntry("auction-win", { memberId: best.memberId, month: state.currentMonth, amount: best.amount })),
+    };
+  }, ledgerId);
+  return true;
+}
+
+export async function clearAuction(ledgerId = DEFAULT_LEDGER_ID) {
+  await mutateLedger((state) => {
+    const auction = auctionForCurrent(state);
+    if (!auction) return null;
+    return {
+      auction: { month: state.currentMonth, bids: [], winnerId: null },
+      log: withLog(state, logEntry("auction-clear", { month: state.currentMonth })),
+    };
+  }, ledgerId);
   return true;
 }
 

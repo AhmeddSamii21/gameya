@@ -2300,3 +2300,52 @@ a.manager-btn {
 .comanager-row { display: inline-flex; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 8px; width: fit-content; max-width: 100%; padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--primary-tint); }
 .comanager-email { font-size: 14px; white-space: nowrap; min-width: fit-content; word-break: normal; overflow-wrap: normal; }
 .comanager-remove-btn { width: 28px; height: 28px; min-width: 28px; min-height: 28px; padding: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; line-height: 1; flex: 0 0 auto; }
+
+/* Stage 24: power features */
+.member-share-select { width: auto; min-width: 86px; padding: 6px 8px; font-size: 13px; }
+.settings-check-label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.member-latefee-chip { margin-inline-start: 6px; white-space: nowrap; }
+.member-info { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.auto-advance-banner { margin-bottom: 16px; border: 1px solid var(--amber); background: var(--offline-bg); }
+.auto-advance-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.auction-card { margin-bottom: 16px; margin-top: 16px; }
+.auction-bids { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.auction-bid-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; }
+.auction-bid-name { font-weight: 700; flex: 1; min-width: 120px; }
+.auction-bid-form { margin-top: 12px; }
+.auction-clear-btn { margin-top: 10px; }
+.schedule-auction-chip { margin-inline-start: 6px; }
+.schedule-payout { white-space: nowrap; }
+.pin-lock-page { display: flex; justify-content: center; padding-top: 48px; }
+.pin-lock-card { width: 100%; max-width: 420px; }
+.pin-lock-title { margin: 0 0 6px; font-size: 20px; }
+.pin-unlock-btn { width: 100%; margin-top: 6px; }
+.auto-backup-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.auto-backup-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 10px; border: 1px solid var(--line); border-radius: 12px; }
+.pdf-report { display: none; }
+
+@page { size: A4 portrait; margin: 12mm; }
+
+@media print {
+  .pdf-report { display: none !important; }
+  body.gameya-pdf-mode #root > *:not(.pdf-report),
+  body.gameya-pdf-mode .page,
+  body.gameya-pdf-mode .update-bar,
+  body.gameya-pdf-mode .toast { display: none !important; }
+  body.gameya-pdf-mode .print-summary { display: none !important; }
+  body.gameya-pdf-mode #root > .pdf-report {
+    display: block !important;
+    background: #FFFFFF;
+    color: #000000;
+    font-size: 13px;
+    line-height: 1.7;
+    padding: 8px;
+    direction: rtl;
+  }
+  body.gameya-pdf-mode .pdf-report h2 { margin: 0 0 8px; font-size: 22px; color: #000000; }
+  body.gameya-pdf-mode .pdf-report h3 { margin: 18px 0 6px; font-size: 16px; color: #000000; }
+  body.gameya-pdf-mode .pdf-report p { margin: 0 0 4px; color: #000000; }
+  body.gameya-pdf-mode .pdf-report table { width: 100%; border-collapse: collapse; margin-top: 8px; color: #000000; }
+  body.gameya-pdf-mode .pdf-report th,
+  body.gameya-pdf-mode .pdf-report td { border: 1px solid #000000; padding: 5px 8px; text-align: start; color: #000000; }
+}

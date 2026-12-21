@@ -5,6 +5,13 @@ import { OfflineBanner } from "./App";
 import {
   isPaid,
   memberPaidAmount,
+  memberDueAmount,
+  memberShare,
+  totalDueAmount,
+  applicableLateFee,
+  payoutAmount,
+  auctionWinnerMember,
+  auctionDiscount,
   normalizePhone,
   formatMoney,
   ARABIC_MONTHS,
@@ -258,7 +265,7 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, t }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, lateFee = 0, t }) {
   const note = info?.text ?? t.notPaidYet;
   const tone = info?.tone ?? "muted";
   // Direct chat when the member has a phone; otherwise the picker behavior.
@@ -275,6 +282,11 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
         {partialRemaining > 0 && (
           <span className="chip chip-partial member-partial-chip">
             {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(partialRemaining), currency: t.currencyUnit })}
+          </span>
+        )}
+        {lateFee > 0 && (
+          <span className="chip chip-partial member-latefee-chip">
+            {fill(t.lateFeeChip, { amount: formatMoney(lateFee), currency: t.currencyUnit })}
           </span>
         )}
       </div>
@@ -362,7 +374,7 @@ export function useCountUp(target, duration = 700) {
 
 // --- Backup/Restore/Print Section in Settings ---
 
-export function BackupSection({ state, canEdit, ledgerId, t, showToast, onRestore }) {
+export function BackupSection({ state, canEdit, isOwner = false, ledgerId, t, showToast, onRestore }) {
   const [fileInputRef, setFileInputRef] = useState(null);
 
   function handleDownload() {
@@ -403,6 +415,19 @@ export function BackupSection({ state, canEdit, ledgerId, t, showToast, onRestor
     setTimeout(() => {
       window.print();
     }, 0);
+  }
+
+  // Stage 24 PDF report: print-only full report via window.print. The
+  // body class switches the print stylesheet to the PDF section; the
+  // existing month-summary print (no class) keeps working unchanged.
+  function handlePdfReport() {
+    document.body.classList.add("gameya-pdf-mode");
+    const done = () => {
+      document.body.classList.remove("gameya-pdf-mode");
+      window.removeEventListener("afterprint", done);
+    };
+    window.addEventListener("afterprint", done);
+    setTimeout(() => window.print(), 50);
   }
 
   // Excel-friendly CSV: UTF-8 BOM so Arabic opens correctly, one row per
@@ -481,6 +506,16 @@ export function BackupSection({ state, canEdit, ledgerId, t, showToast, onRestor
         >
           {t.exportExcel}
         </button>
+        {isOwner && (
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={handlePdfReport}
+            disabled={!canEdit}
+          >
+            {t.pdfReport}
+          </button>
+        )}
       </div>
     </section>
   );
@@ -492,11 +527,11 @@ export function BackupSection({ state, canEdit, ledgerId, t, showToast, onRestor
 
 export function PrintSummarySection({ state, lang, t }) {
   const month = state.currentMonth;
-  const receiver = state.members[month - 1];
+  const receiver = auctionWinnerMember(state) || state.members[month - 1];
   const amount = state.monthlyAmount;
   const paidThisMonth = state.members.filter((m) => isPaid(state, m.id, month));
   const collected = state.members.reduce((sum, m) => sum + memberPaidAmount(state, m.id, month), 0);
-  const remaining = state.members.length * amount - collected;
+  const remaining = totalDueAmount(state, month) - collected;
   const info = dueInfo(state, lang);
   const [generated] = useState(() =>
     new Date().toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn"),
@@ -539,7 +574,9 @@ export function PrintSummarySection({ state, lang, t }) {
         <tbody>
           {state.members.map((member) => {
             const amt = memberPaidAmount(state, member.id, month);
-            const partial = amt > 0 && amt < amount;
+            const due = memberDueAmount(state, member, month);
+            const partial = amt > 0 && amt < due;
+            const fee = applicableLateFee(state, month);
             return (
               <tr key={member.id}>
                 <td>{member.name}</td>
@@ -547,9 +584,103 @@ export function PrintSummarySection({ state, lang, t }) {
                   {isPaid(state, member.id, month)
                     ? t.statusPaid
                     : partial
-                      ? `${t.partialPaid} · ${fill(t.paidAmountText, { amount: formatMoney(amt), currency: t.currencyUnit })} · ${fill(t.remainingAmountText, { amount: formatMoney(amount - amt), currency: t.currencyUnit })}`
-                      : t.statusPending}
+                      ? `${t.partialPaid} · ${fill(t.paidAmountText, { amount: formatMoney(amt), currency: t.currencyUnit })} · ${fill(t.remainingAmountText, { amount: formatMoney(due - amt), currency: t.currencyUnit })}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: t.currencyUnit })}` : ""}`
+                      : `${t.statusPending}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: t.currencyUnit })}` : ""}`}
                 </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+// --- Stage 24: print-only PDF report (all months + member summary) ---
+// Shown only when the owner clicks تقرير PDF (body.gameya-pdf-mode);
+// the regular month-summary print above is unchanged without that class.
+export function PdfReportSection({ state, lang, t }) {
+  const money = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
+  const [generated] = useState(() =>
+    new Date().toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn"),
+  );
+  const winner = auctionWinnerMember(state);
+  const discount = auctionDiscount(state);
+  function labelForMonth(m) {
+    const currentIndex = ARABIC_MONTHS.indexOf(state.currentMonthLabel);
+    const idx = (((currentIndex - (state.currentMonth - m)) % 12) + 12) % 12;
+    return ARABIC_MONTHS[idx];
+  }
+  return (
+    <section className="pdf-report" aria-hidden="true">
+      <h2>{state.name || t.defaultLedgerName}</h2>
+      <p>{fill(t.printGeneratedAt, { date: generated })}</p>
+      {winner && (
+        <p>
+          {fill(t.auctionWinner, { name: winner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(discount), currency: t.currencyUnit })}
+        </p>
+      )}
+      <h3>{t.pdfAllMonths}</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>{t.colThisMonth}</th>
+            <th>{t.receiver}</th>
+            <th>{t.pdfPayout}</th>
+            <th>{t.collected}</th>
+            <th>{t.remaining}</th>
+            <th>{t.paidCount}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {state.members.map((member, index) => {
+            const m = index + 1;
+            const collected = state.members.reduce((sum, x) => sum + memberPaidAmount(state, x.id, m), 0);
+            const dueTotal = totalDueAmount(state, m);
+            const paid = state.members.filter((x) => isPaid(state, x.id, m)).length;
+            const isCurrent = m === state.currentMonth;
+            const receiverMember = isCurrent && winner ? winner : member;
+            return (
+              <tr key={m}>
+                <td>{fill(t.monthAndLabel, { month: m, label: monthLabelForLang(labelForMonth(m), lang) })}</td>
+                <td>{receiverMember ? receiverMember.name : "—"}{isCurrent && winner ? ` (${t.auctionChanged})` : ""}{memberShare(receiverMember) === 0.5 ? ` · ${t.shareHalf}` : ""}</td>
+                <td>{money(payoutAmount(state, receiverMember, isCurrent))}</td>
+                <td>{money(collected)}</td>
+                <td>{money(dueTotal - collected)}</td>
+                <td>{`${paid}/${state.members.length}`}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <h3>{t.pdfMemberSummary}</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>{t.colMember}</th>
+            <th>{t.shareLabel}</th>
+            <th>{t.monthsPaid}</th>
+            <th>{t.totalPaid}</th>
+            <th>{t.remaining}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {state.members.map((member) => {
+            let monthsPaid = 0;
+            let totalPaid = 0;
+            let totalDue = 0;
+            for (let m = 1; m <= state.currentMonth; m += 1) {
+              if (isPaid(state, member.id, m)) monthsPaid += 1;
+              totalPaid += memberPaidAmount(state, member.id, m);
+              totalDue += memberDueAmount(state, member, m);
+            }
+            return (
+              <tr key={member.id}>
+                <td>{member.name}</td>
+                <td>{memberShare(member) === 0.5 ? t.shareHalf : t.shareFull}</td>
+                <td>{monthsPaid}</td>
+                <td>{money(totalPaid)}</td>
+                <td>{money(Math.max(0, totalDue - totalPaid))}</td>
               </tr>
             );
           })}
@@ -564,7 +695,6 @@ export function PrintSummarySection({ state, lang, t }) {
 export function StatsCard({ state, t }) {
   const month = state.currentMonth;
   const totalMembers = state.members.length;
-  const totalInstalments = totalMembers * totalMembers;
 
   // Amount collected across months 1..currentMonth (partial counts partly).
   let collectedSoFar = 0;
@@ -574,10 +704,15 @@ export function StatsCard({ state, t }) {
     }
   }
 
-  const denom = month * totalMembers * state.monthlyAmount;
+  let denom = 0;
+  for (let m = 1; m <= month; m += 1) denom += totalDueAmount(state, m);
   const commitmentRate =
     denom > 0 ? Math.round((collectedSoFar / denom) * 100) : 0;
-  const remainingOverall = totalInstalments * state.monthlyAmount - collectedSoFar;
+  let totalOverallDue = 0;
+  for (let m = 1; m <= totalMembers; m += 1) {
+    totalOverallDue += state.members.reduce((sum, member) => sum + memberDueAmount(state, member, m), 0);
+  }
+  const remainingOverall = totalOverallDue - collectedSoFar;
   const monthsLeft = totalMembers - month;
 
   return (
@@ -758,7 +893,7 @@ export function MemberProfile({ state, lang, t, showToast }) {
             paidThisMonth
               ? t.statusPaid
               : partialThisMonth
-                ? `${t.partialPaid} · ${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`
+                ? `${t.partialPaid} · ${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`
                 : t.statusPending
           }
         />
@@ -770,9 +905,15 @@ export function MemberProfile({ state, lang, t, showToast }) {
             />
             <LeaderRow
               label={t.remainingAmountText.replace(/\{amount\}.*/, "").trim()}
-              value={`${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={`${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`}
             />
           </>
+        )}
+        {!paidThisMonth && applicableLateFee(state, month) > 0 && (
+          <LeaderRow
+            label={t.lateFeeTitle}
+            value={`${formatMoney(applicableLateFee(state, month))} ${t.currencyUnit}`}
+          />
         )}
         <LeaderRow
           label={t.monthsPaid}
@@ -791,7 +932,7 @@ export function MemberProfile({ state, lang, t, showToast }) {
         <div className="slip-pay-row">
           <p className="slip-pay-text">
             {fill(t.thisMonthInstalment, {
-              amount: formatMoney(state.monthlyAmount),
+              amount: formatMoney(memberDueAmount(state, member, month)),
               currency: t.currencyUnit,
             })}
           </p>
@@ -802,12 +943,15 @@ export function MemberProfile({ state, lang, t, showToast }) {
             </>
           ) : partialThisMonth ? (
             <span className="chip chip-partial">
-              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(state.monthlyAmount - paidAmtThisMonth), currency: t.currencyUnit })}
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: t.currencyUnit })}
             </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
         </div>
+        {!paidThisMonth && applicableLateFee(state, month) > 0 && (
+          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: t.currencyUnit })}</span></p>
+        )}
         {!paidThisMonth && info && (
           <p className={`small-muted note-${info.tone}`} style={{ marginTop: 8 }}>
             {info.text}
@@ -851,7 +995,7 @@ export function MemberProfile({ state, lang, t, showToast }) {
                   </span>
                   {partial ? (
                     <span className="chip chip-partial history-status">
-                      {t.partialPaid} · {formatMoney(state.monthlyAmount - amt)} {t.currencyUnit}
+                      {t.partialPaid} · {formatMoney(memberDueAmount(state, member, m) - amt)} {t.currencyUnit}
                     </span>
                   ) : (
                     <span className={`chip history-status ${paid ? "chip-paid" : "chip-unpaid"}`}>
@@ -873,10 +1017,9 @@ export function MemberProfile({ state, lang, t, showToast }) {
 // --- Collection by month chart (CSS bars only, no library) ---
 
 export function CollectionChart({ state, t }) {
-  const monthly = Number(state.monthlyAmount) || 0;
-  const denom = state.members.length * monthly;
   const bars = Array.from({ length: Math.max(0, state.currentMonth) }, (_, i) => {
     const m = i + 1;
+    const denom = totalDueAmount(state, m);
     const collected = state.members.reduce(
       (sum, member) => sum + memberPaidAmount(state, member.id, m),
       0,
@@ -920,6 +1063,10 @@ const LOG_ACTION_KEYS = {
   "swap-turns": "logSwapTurns",
   announcement: "logAnnouncement",
   "co-manager": "logCoManager",
+  share: "logShare",
+  "auction-bid": "logAuctionBid",
+  "auction-win": "logAuctionWin",
+  "auction-clear": "logAuctionClear",
 };
 
 export function AuditLogSection({ state, lang, t }) {

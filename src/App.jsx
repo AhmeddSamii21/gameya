@@ -57,7 +57,32 @@ import {
   swapMemberTurns,
   setAnnouncement,
   setCoManagerEmails,
+  memberShare,
+  memberDueAmount,
+  totalDueAmount,
+  applicableLateFee,
+  payoutAmount,
+  totalBaseDueAmount,
+  auctionForCurrent,
+  auctionWinnerMember,
+  auctionDiscount,
+  updateMemberShare,
+  addAuctionBid,
+  approveAuctionWinner,
+  clearAuction,
+  listAutoBackups,
+  autoBackupSkippedAt,
 } from "./data/store";
+import {
+  hasPin,
+  isValidPin,
+  setPin,
+  clearPin,
+  verifyPin,
+  pinLockRemainingSeconds,
+  isPinUnlockedForSession,
+  markPinUnlocked,
+} from "./pin";
 import { Admin } from "./pages/Admin";
 import { Pricing } from "./pages/Pricing";
 import {
@@ -87,6 +112,7 @@ import {
   useCountUp,
   BackupSection,
   PrintSummarySection,
+  PdfReportSection,
   StatsCard,
   CollectionChart,
   AuditLogSection,
@@ -312,7 +338,7 @@ function AnnouncementBanner({ state, t }) {
 
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim }) {
+function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim }) {
   const location = useLocation();
   const [payingMember, setPayingMember] = useState(null);
   const [claimToApprove, setClaimToApprove] = useState(null);
@@ -323,7 +349,7 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
   const [approveError, setApproveError] = useState("");
 
   function openApprove(claim) {
-    const remaining = Math.max(0, (Number(state.monthlyAmount) || 0) - memberPaidAmount(state, claim.memberId, claim.month));
+    const remaining = Math.max(0, memberDueAmount(state, claim.memberId, claim.month) - memberPaidAmount(state, claim.memberId, claim.month));
     setApproveAmount(String(Math.min(claim.amount || remaining, remaining || claim.amount || 0)));
     setApproveError("");
     setClaimToApprove(claim);
@@ -350,10 +376,21 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
     if (ok) setClaimToReject(null);
   }
   const month = state.currentMonth;
-  const receiver = state.members[month - 1];
-  const amount = state.monthlyAmount;
+  const scheduledReceiver = state.members[month - 1];
+  const auctionWinner = auctionWinnerMember(state);
+  const receiver = auctionWinner || scheduledReceiver;
   const info = dueInfo(state, lang);
   const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
+  const monthTotalDue = totalDueAmount(state, month);
+  const lateFeeNow = applicableLateFee(state, month);
+  const [autoAdvanceDismissedNow, setAutoAdvanceDismissedNow] = useState(false);
+  let autoAdvanceStoredDismissed = false;
+  try {
+    autoAdvanceStoredDismissed = window.localStorage.getItem(`gameya-auto-advance-${ledgerId}-${month}`) === "1";
+  } catch {
+    autoAdvanceStoredDismissed = false;
+  }
+  const showAutoAdvance = Boolean(isOwner && state.autoAdvance === true && info && info.diffDays < 0 && month < state.members.length && !autoAdvanceDismissedNow && !autoAdvanceStoredDismissed);
 
   // Count-up animations. Collected/remaining are money sums, so partial
   // payments count for the part they cover; the stamp counts full pays.
@@ -362,9 +399,9 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
     0,
   );
   const paidCount = useCountUp(state.members.filter((m) => isPaid(state, m.id, month)).length);
-  const totalAmount = useCountUp(state.members.length * amount);
+  const totalAmount = useCountUp(monthTotalDue);
   const collectedAmount = useCountUp(collectedThisMonth);
-  const remainingAmount = useCountUp(state.members.length * amount - collectedThisMonth);
+  const remainingAmount = useCountUp(monthTotalDue - collectedThisMonth);
 
   return (
     <div className="page page-home page-enter" key={location.pathname}>
@@ -382,6 +419,31 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
       )}
 
       <AnnouncementBanner state={state} t={t} />
+
+      {showAutoAdvance && (
+        <section className="card auto-advance-banner" role="status">
+          <p className="announcement-text">{t.autoAdvanceBanner}</p>
+          <div className="auto-advance-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={async () => { await onAdvanceMonth?.(); }}
+            >
+              {t.autoAdvanceNow}
+            </button>
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={() => {
+                try { window.localStorage.setItem(`gameya-auto-advance-${ledgerId}-${month}`, "1"); } catch { /* ignore */ }
+                setAutoAdvanceDismissedNow(true);
+              }}
+            >
+              {t.autoAdvanceNotNow}
+            </button>
+          </div>
+        </section>
+      )}
 
       {canEdit && pendingClaims && pendingClaims.length > 0 && (
         <section className="card claims-card" aria-label={t.claimPendingTitle}>
@@ -434,6 +496,9 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
               </p>
               <p className="receiver-label">{t.receiver}</p>
               <h2 className="receiver-name">{receiver ? receiver.name : "—"}</h2>
+              {auctionWinner && (
+                <p><span className="chip chip-partial">{t.auctionChanged}</span></p>
+              )}
             </div>
             <StampCircle
               big={`${paidCount}/${state.members.length}`}
@@ -447,6 +512,12 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
           <LeaderRow label={t.totalDue} value={amountLabel(totalAmount)} />
           <LeaderRow label={t.collected} tone="paid" value={amountLabel(collectedAmount)} />
           <LeaderRow label={t.remaining} tone="unpaid" value={amountLabel(remainingAmount)} />
+          {auctionWinner && (
+            <>
+              <LeaderRow label={t.auctionDiscount.replace(/\{amount\}.*/, "").trim()} value={amountLabel(auctionDiscount(state))} />
+              <LeaderRow label={t.auctionPayoutAfterDiscount} value={amountLabel(payoutAmount(state))} />
+            </>
+          )}
 
           {/* Progress bar */}
           <div className="progress-track" role="progressbar"
@@ -455,7 +526,7 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
                aria-valuemax={state.members.length}
                aria-label={t.progressAria}>
             <div className="progress-fill"
-                 style={{ width: `${state.members.length * amount > 0 ? Math.min(100, (collectedThisMonth / (state.members.length * amount)) * 100) : 0}%` }} />
+                 style={{ width: `${monthTotalDue > 0 ? Math.min(100, (collectedThisMonth / monthTotalDue) * 100) : 0}%` }} />
           </div>
 
           {info && <p className="small-muted">{info.label}</p>}
@@ -475,16 +546,17 @@ function Home({ state, canEdit, headerProps, onRecordPayment, onClearPayment, on
                 <MemberRow
                   key={member.id}
                   member={member}
-                  amountLabel={amountLabel(amount)}
+                  amountLabel={amountLabel(memberDueAmount(state, member, month))}
                   onPay={setPayingMember}
                   canEdit={canEdit}
                   info={info}
                   remindText={buildReminderText(state, member, info, memberLink(member.id, ledgerId, state.memberToken), lang)}
                   partialRemaining={
                     isPartialPaid(state, member.id, month)
-                      ? amount - memberPaidAmount(state, member.id, month)
+                      ? memberDueAmount(state, member, month) - memberPaidAmount(state, member.id, month)
                       : 0
                   }
+                  lateFee={lateFeeNow}
                   t={t}
                 />
               ))
@@ -635,8 +707,9 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
             const paid = isPaid(state, member.id, month);
             const partial = isPartialPaid(state, member.id, month);
             const partialRemaining = partial
-              ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+              ? memberDueAmount(state, member, month) - memberPaidAmount(state, member.id, month)
               : 0;
+            const lateFeeNow = applicableLateFee(state, month);
             const openProfile = () => navigate(withLedgerParam(`/member?id=${member.id}`, ledgerId));
             return (
               <div
@@ -663,6 +736,11 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                 ) : (
                   <span className={paid ? "status-paid" : "status-unpaid"}>
                     {paid ? t.statusPaid : t.statusPending}
+                    {!paid && lateFeeNow > 0 && (
+                      <span className="chip chip-partial member-latefee-chip">
+                        {" "}{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: t.currencyUnit })}
+                      </span>
+                    )}
                   </span>
                 )}
                 <span className="member-row-actions">
@@ -747,12 +825,18 @@ function SwapConfirmModal({ a, b, warn, busy, onClose, onConfirm, t }) {
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
+function Schedule({ state, canEdit, canSwap, canAuction, onAuctionBid, onAuctionApprove, onAuctionClear, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
   const [swapSelection, setSwapSelection] = useState([]);
   const [swapBusy, setSwapBusy] = useState(false);
+  const [bidMemberId, setBidMemberId] = useState(state.members[0]?.id || "");
+  const [bidAmount, setBidAmount] = useState("");
+  const [auctionBusy, setAuctionBusy] = useState(false);
+  const auction = auctionForCurrent(state);
+  const auctionWinner = auctionWinnerMember(state);
+  const sortedBids = auction ? [...auction.bids].sort((a, b) => b.amount - a.amount) : [];
 
   function toggleSwapSelect(memberId) {
     setSwapSelection((prev) => {
@@ -767,6 +851,31 @@ function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onS
   const swapAffectsPastOrCurrent = swapMembers.some(
     (m) => state.members.findIndex((x) => x.id === m.id) + 1 <= state.currentMonth,
   );
+
+  async function submitBid(e) {
+    e.preventDefault();
+    if (!canAuction || auctionBusy) return;
+    const value = Number(bidAmount);
+    if (!bidMemberId || bidAmount.trim() === "" || !Number.isFinite(value) || value <= 0) return;
+    setAuctionBusy(true);
+    const ok = await onAuctionBid(bidMemberId, value);
+    setAuctionBusy(false);
+    if (ok) setBidAmount("");
+  }
+
+  async function approveWinner(memberId) {
+    if (!canAuction || auctionBusy) return;
+    setAuctionBusy(true);
+    await onAuctionApprove(memberId);
+    setAuctionBusy(false);
+  }
+
+  async function clearAuctionNow() {
+    if (!canAuction || auctionBusy) return;
+    setAuctionBusy(true);
+    await onAuctionClear();
+    setAuctionBusy(false);
+  }
 
   async function confirmSwap() {
     if (swapSelection.length !== 2 || swapBusy) return;
@@ -817,7 +926,15 @@ function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onS
           >
             <span className="schedule-month">{fill(t.monthOf, { n: index + 1 })}</span>
             <span className="leader-dots" aria-hidden="true" />
-            <span className="schedule-name">{member.name}</span>
+            <span className="schedule-name">
+              {member.name}
+              {index + 1 === state.currentMonth && auctionWinner && (
+                <span className="chip chip-partial schedule-auction-chip"> {t.auctionChanged}: {auctionWinner.name}</span>
+              )}
+              {index + 1 === state.currentMonth && (auctionWinner || memberShare(member) === 0.5) && (
+                <span className="small-muted schedule-payout"> · {formatMoney(payoutAmount(state))} {t.currencyUnit}</span>
+              )}
+            </span>
             {canSwap && (
               <button
                 type="button"
@@ -832,6 +949,61 @@ function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onS
           </div>
         ))}
       </section>
+
+      {(canAuction || auction) && (
+        <section className="card auction-card">
+          <h2 className="section-title">{t.auctionTitle}</h2>
+          {auctionWinner ? (
+            <p className="small-muted">
+              {fill(t.auctionWinner, { name: auctionWinner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(auctionDiscount(state)), currency: t.currencyUnit })} · {t.auctionPayoutAfterDiscount}: {formatMoney(payoutAmount(state))} {t.currencyUnit}
+            </p>
+          ) : null}
+          {sortedBids.length === 0 ? (
+            <p className="empty-text">{t.auctionNoBids}</p>
+          ) : (
+            <div className="auction-bids">
+              {sortedBids.map((bid, i) => {
+                const bidder = state.members.find((m) => m.id === bid.memberId);
+                return (
+                  <div key={`${bid.memberId}-${bid.at}-${i}`} className="auction-bid-row">
+                    <span className="auction-bid-name">{bidder ? bidder.name : bid.memberId}</span>
+                    <span className="small-muted">{formatMoney(bid.amount)} {t.currencyUnit}</span>
+                    {canAuction && (
+                      <button type="button" className="ghost-btn auction-approve-btn" disabled={auctionBusy} onClick={() => approveWinner(bid.memberId)}>
+                        {t.auctionApproveWinner}
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {canAuction && (
+            <>
+              <form className="add-form auction-bid-form" onSubmit={submitBid}>
+                <div className="settings-field">
+                  <label htmlFor="auction-bid-member">{t.auctionBidMember}</label>
+                  <select id="auction-bid-member" className="settings-input" value={bidMemberId} disabled={auctionBusy} onChange={(e) => setBidMemberId(e.target.value)}>
+                    {state.members.map((m) => (
+                      <option key={m.id} value={m.id}>{m.name}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="settings-field">
+                  <label htmlFor="auction-bid-amount">{t.auctionBidAmount}</label>
+                  <input id="auction-bid-amount" className="settings-input" type="number" min="1" inputMode="numeric" value={bidAmount} disabled={auctionBusy} onChange={(e) => setBidAmount(e.target.value)} />
+                </div>
+                <button type="submit" className="primary-btn" disabled={auctionBusy}>{t.auctionAddBid}</button>
+              </form>
+              {auction && (auction.bids.length > 0 || auction.winnerId) && (
+                <button type="button" className="danger-outline-btn auction-clear-btn" disabled={auctionBusy} onClick={clearAuctionNow}>
+                  {t.auctionClear}
+                </button>
+              )}
+            </>
+          )}
+        </section>
+      )}
 
       {canSwap && swapSelection.length === 2 && (
         <SwapConfirmModal
@@ -918,7 +1090,7 @@ function Schedule({ state, canEdit, canSwap, headerProps, onSetPaidForMonth, onS
                         const paid = isPaid(state, member.id, month);
                         const partial = isPartialPaid(state, member.id, month);
                         const partialRemaining = partial
-                          ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+                          ? memberDueAmount(state, member, month) - memberPaidAmount(state, member.id, month)
                           : 0;
                         const key = `${month}:${member.id}`;
                         const statusText = paid
@@ -992,7 +1164,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
   async function submitClaim() {
     if (!wanted || claimBusy) return;
     const value = Number(claimAmount);
-    const remainingAmt = Math.max(0, (Number(state.monthlyAmount) || 0) - memberPaidAmount(state, wanted, state.currentMonth));
+    const remainingAmt = Math.max(0, memberDueAmount(state, wanted, state.currentMonth) - memberPaidAmount(state, wanted, state.currentMonth));
     if (claimAmount.trim() === "" || !Number.isFinite(value) || value <= 0 || value > remainingAmt) {
       setClaimError(t.errPaymentAmount);
       return;
@@ -1015,7 +1187,8 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
   // before its claim) keep working with the old token-less links.
   const tokenInvalid = Boolean(state.memberToken) && tokenInLink !== state.memberToken;
   const member = wanted ? state.members.find((m) => m.id === wanted) : null;
-  const total = state.members.length * state.monthlyAmount;
+  const slipWinner = auctionWinnerMember(state);
+  const total = member ? payoutAmount(state, member, Boolean(slipWinner && slipWinner.id === member.id)) : totalBaseDueAmount(state);
   const receiveAmount = useCountUp(total);
 
   if (tokenInvalid) {
@@ -1102,6 +1275,14 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           label={t.youWillReceive}
           value={`${formatMoney(receiveAmount)} ${t.currencyUnit}`}
         />
+        {slipWinner && (
+          <>
+            <LeaderRow label={t.auctionWinner.replace(/:.*/, "")} value={slipWinner.name} />
+            {slipWinner.id === member.id && (
+              <LeaderRow label={t.auctionDiscount.replace(/\{amount\}.*/, "").trim()} value={`${formatMoney(auctionDiscount(state))} ${t.currencyUnit}`} />
+            )}
+          </>
+        )}
         {partialThisMonth && (
           <>
             <LeaderRow
@@ -1110,7 +1291,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
             />
             <LeaderRow
               label={t.remaining}
-              value={`${formatMoney(state.monthlyAmount - paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={`${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`}
             />
           </>
         )}
@@ -1123,7 +1304,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
         <div className="slip-pay-row">
           <p className="slip-pay-text">
             {fill(t.thisMonthInstalment, {
-              amount: formatMoney(state.monthlyAmount),
+              amount: formatMoney(memberDueAmount(state, member, month)),
               currency: t.currencyUnit,
             })}
           </p>
@@ -1134,12 +1315,15 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
             </>
           ) : partialThisMonth ? (
             <span className="chip chip-partial">
-              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(state.monthlyAmount - paidAmtThisMonth), currency: t.currencyUnit })}
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: t.currencyUnit })}
             </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
         </div>
+        {!paidThisMonth && applicableLateFee(state, month) > 0 && (
+          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: t.currencyUnit })}</span></p>
+        )}
         {!paidThisMonth && info && (
           <p className={`small-muted note-${info.tone}`} style={{ marginTop: 8 }}>
             {info.text}
@@ -1160,7 +1344,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
               type="button"
               className="primary-btn claim-paid-btn"
               onClick={() => {
-                setClaimAmount(String(Math.max(0, state.monthlyAmount - paidAmtThisMonth)));
+                setClaimAmount(String(Math.max(0, memberDueAmount(state, member, month) - paidAmtThisMonth)));
                 setClaimError("");
                 setClaimFormOpen(true);
               }}
@@ -1227,6 +1411,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
               <span>
                 {fill(t.monthAndLabel, { month: index + 1, label: m.name })}
                 {isYou ? t.roleYouSuffix : ""}
+                {slipWinner && slipWinner.id === m.id && index + 1 === month ? ` (${t.auctionChanged})` : ""}
               </span>
               <span className="leader-dots" aria-hidden="true" />
               <span className="num">{index + 1}</span>
@@ -1299,10 +1484,11 @@ function Modal({ title, children, onClose, onConfirm, confirmLabel, confirmVaria
 // nothing. A partial amount can instead be cleared in one tap, back to
 // unpaid (the store logs it as an undo).
 function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
-  const monthly = Number(state.monthlyAmount) || 0;
+  const due = memberDueAmount(state, member, state.currentMonth);
   const already = memberPaidAmount(state, member.id, state.currentMonth);
-  const remaining = Math.max(0, monthly - already);
-  const isPartial = already > 0 && already < monthly;
+  const remaining = Math.max(0, due - already);
+  const isPartial = already > 0 && already < due;
+  const lateFeeNow = applicableLateFee(state, state.currentMonth);
   const [amount, setAmount] = useState(String(remaining));
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1360,6 +1546,11 @@ function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
         <p className="small-muted" style={{ margin: 0 }}>
           {fill(t.remainingAmountText, { amount: formatMoney(remaining), currency: t.currencyUnit })}
         </p>
+        {lateFeeNow > 0 && (
+          <p className="small-muted" style={{ margin: 0 }}>
+            <span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: t.currencyUnit })}</span>
+          </p>
+        )}
         {isPartial && onClear && (
           <button
             type="button"
@@ -1424,7 +1615,7 @@ function QrModal({ member, ledgerId, memberToken, onClose, t }) {
 }
 
 // Section 2: ledger basics, saved together with one button.
-function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
+function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) {
   const ledgerName = state.name || t.defaultLedgerName;
   const [name, setName] = useState(ledgerName);
   const [amount, setAmount] = useState(String(state.monthlyAmount ?? ""));
@@ -1442,6 +1633,10 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
   const [dueDate, setDueDate] = useState(
     typeof state.dueDate === "string" ? state.dueDate : "",
   );
+  const [lateEnabled, setLateEnabled] = useState(state.lateFee?.enabled === true);
+  const [lateAmount, setLateAmount] = useState(String(state.lateFee?.amount ?? 0));
+  const [lateGrace, setLateGrace] = useState(String(state.lateFee?.graceDays ?? 0));
+  const [autoAdvanceOn, setAutoAdvanceOn] = useState(state.autoAdvance === true);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -1455,6 +1650,10 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
     state.dueMode || "",
     state.dueDay ?? "",
     state.dueDate || "",
+    state.lateFee?.enabled ? "1" : "0",
+    state.lateFee?.amount ?? "",
+    state.lateFee?.graceDays ?? "",
+    state.autoAdvance ? "1" : "0",
   ].join("|");
   const [prevSnapshot, setPrevSnapshot] = useState(ledgerSnapshot);
   if (ledgerSnapshot !== prevSnapshot) {
@@ -1476,6 +1675,10 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
           : "1";
       });
       setDueDate(typeof state.dueDate === "string" ? state.dueDate : "");
+      setLateEnabled(state.lateFee?.enabled === true);
+      setLateAmount(String(state.lateFee?.amount ?? 0));
+      setLateGrace(String(state.lateFee?.graceDays ?? 0));
+      setAutoAdvanceOn(state.autoAdvance === true);
     }
   }
 
@@ -1527,6 +1730,14 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
         nextErrors.dueDate = t.errDueDate;
       }
     }
+    const lateAmountValue = Number(lateAmount);
+    const lateGraceValue = Number(lateGrace);
+    if (lateAmount.trim() === "" || !Number.isFinite(lateAmountValue) || lateAmountValue < 0 || (lateEnabled && lateAmountValue < 1)) {
+      nextErrors.lateAmount = t.errAmount;
+    }
+    if (lateGrace.trim() === "" || !Number.isInteger(lateGraceValue) || lateGraceValue < 0 || lateGraceValue > 365) {
+      nextErrors.lateGrace = t.errAmount;
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -1539,6 +1750,8 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
       dueMode,
       dueDay: dueMode === "fixed" ? dueDayValue : null,
       dueDate: dueMode === "date" ? dueDateValue : null,
+      lateFee: { enabled: lateEnabled, amount: lateAmountValue, graceDays: lateGraceValue },
+      autoAdvance: autoAdvanceOn,
     });
     setSaving(false);
     if (ok) setDirty(false);
@@ -1703,6 +1916,67 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
         </div>
       )}
 
+      <div className="settings-field">
+        <label htmlFor="settings-late-enabled">{t.lateFeeTitle}</label>
+        <label className="settings-check-label">
+          <input
+            id="settings-late-enabled"
+            type="checkbox"
+            disabled={!canEdit || !isOwner}
+            checked={lateEnabled}
+            onChange={(e) => { markDirty(); setLateEnabled(e.target.checked); }}
+          />
+          {" "}{t.lateFeeEnable}
+        </label>
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-late-amount">{t.lateFeeAmount}</label>
+        <input
+          id="settings-late-amount"
+          className="settings-input"
+          disabled={!canEdit || !isOwner}
+          type="number"
+          min="0"
+          inputMode="numeric"
+          value={lateAmount}
+          aria-invalid={Boolean(errors.lateAmount)}
+          onChange={(e) => { markDirty(); setLateAmount(e.target.value); }}
+        />
+        {errors.lateAmount && <p className="field-error">{errors.lateAmount}</p>}
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-late-grace">{t.lateFeeGraceDays}</label>
+        <input
+          id="settings-late-grace"
+          className="settings-input"
+          disabled={!canEdit || !isOwner}
+          type="number"
+          min="0"
+          max="365"
+          inputMode="numeric"
+          value={lateGrace}
+          aria-invalid={Boolean(errors.lateGrace)}
+          onChange={(e) => { markDirty(); setLateGrace(e.target.value); }}
+        />
+        {errors.lateGrace && <p className="field-error">{errors.lateGrace}</p>}
+      </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-auto-advance">{t.autoAdvanceTitle}</label>
+        <label className="settings-check-label">
+          <input
+            id="settings-auto-advance"
+            type="checkbox"
+            disabled={!canEdit || !isOwner}
+            checked={autoAdvanceOn}
+            onChange={(e) => { markDirty(); setAutoAdvanceOn(e.target.checked); }}
+          />
+          {" "}{t.autoAdvanceEnable}
+        </label>
+      </div>
+
       <button type="submit" className="primary-btn settings-save-btn" disabled={saving || !canEdit}>
         {t.saveData}
       </button>
@@ -1711,7 +1985,7 @@ function SettingsDataForm({ state, onSave, canEdit, lang, t }) {
 }
 
 // Section 3: one editable row per member. Renaming saves on blur/Enter.
-function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, onPhone, onQr, canEdit, t }) {
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, onPhone, onQr, onShare, canShare = false, canEdit, t }) {
   const [value, setValue] = useState(member.name);
   const [phoneValue, setPhoneValue] = useState(member.phone || "");
   const [busy, setBusy] = useState(false);
@@ -1830,6 +2104,21 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
       >
         <TrashIcon />
       </button>
+      <select
+        className="settings-input member-share-select"
+        value={String(memberShare(member))}
+        disabled={busy || !canShare}
+        aria-label={`${t.shareLabel}: ${member.name}`}
+        onChange={async (e) => {
+          if (!canShare || !onShare) return;
+          setBusy(true);
+          await onShare(member.id, Number(e.target.value));
+          setBusy(false);
+        }}
+      >
+        <option value="1">{t.shareFull}</option>
+        <option value="0.5">{t.shareHalf}</option>
+      </select>
       <input
         className="member-phone-input"
         type="tel"
@@ -2328,6 +2617,127 @@ function CoManagersSection({ state, onSave, t }) {
   );
 }
 
+function PinSettingsSection({ uid, t, showToast }) {
+  const [has, setHas] = useState(() => hasPin(uid));
+  const [currentPin, setCurrentPin] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  if (!uid) return null;
+
+  async function savePin() {
+    if (busy) return;
+    setError("");
+    if (has && !isValidPin(currentPin)) { setError(t.pinInvalid); return; }
+    if (!isValidPin(newPin)) { setError(t.pinInvalid); return; }
+    setBusy(true);
+    if (has) {
+      const ok = await verifyPin(uid, currentPin);
+      if (!ok) { setBusy(false); setError(t.pinWrong); return; }
+    }
+    const ok = await setPin(uid, newPin);
+    setBusy(false);
+    if (ok) {
+      markPinUnlocked(uid);
+      setHas(true);
+      setCurrentPin("");
+      setNewPin("");
+      showToast(t.pinSaved);
+    } else {
+      setError(t.pinInvalid);
+    }
+  }
+
+  async function removePin() {
+    if (busy) return;
+    setError("");
+    if (!isValidPin(currentPin)) { setError(t.pinInvalid); return; }
+    setBusy(true);
+    const ok = await verifyPin(uid, currentPin);
+    setBusy(false);
+    if (!ok) { setError(t.pinWrong); return; }
+    clearPin(uid);
+    setHas(false);
+    setCurrentPin("");
+    setNewPin("");
+    showToast(t.pinRemoved);
+  }
+
+  return (
+    <section className="card settings-card pin-settings-section">
+      <h3 className="settings-section-title">{t.pinTitle}</h3>
+      <p className="small-muted">{t.pinLocalNote}</p>
+      {has && (
+        <div className="settings-field">
+          <label htmlFor="pin-current">{t.pinCurrent}</label>
+          <input id="pin-current" className="settings-input" type="password" inputMode="numeric" maxLength="4" value={currentPin} disabled={busy} onChange={(e) => setCurrentPin(e.target.value.replace(/\D/g, ""))} />
+        </div>
+      )}
+      <div className="settings-field">
+        <label htmlFor="pin-new">{has ? t.pinNew : t.pinEnter}</label>
+        <input id="pin-new" className="settings-input" type="password" inputMode="numeric" maxLength="4" value={newPin} disabled={busy} onChange={(e) => setNewPin(e.target.value.replace(/\D/g, ""))} />
+      </div>
+      {error && <p className="field-error" role="alert">{error}</p>}
+      <div className="auto-advance-actions">
+        <button type="button" className="primary-btn" disabled={busy} onClick={savePin}>
+          {has ? t.pinChange : t.pinSet}
+        </button>
+        {has && (
+          <button type="button" className="danger-outline-btn" disabled={busy} onClick={removePin}>
+            {t.pinRemove}
+          </button>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function AutoBackupsSection({ ledgerId, lang, t, showToast, onRestoreAutoBackup }) {
+  const [items, setItems] = useState(() => listAutoBackups(ledgerId));
+  const [skipped] = useState(() => autoBackupSkippedAt(ledgerId));
+  const [toRestore, setToRestore] = useState(null);
+  const [busy, setBusy] = useState(false);
+
+  async function confirmRestore() {
+    if (!toRestore || busy) return;
+    setBusy(true);
+    const ok = await onRestoreAutoBackup(toRestore);
+    setBusy(false);
+    if (ok) {
+      setToRestore(null);
+      setItems(listAutoBackups(ledgerId));
+      showToast(t.autoBackupRestored);
+    }
+  }
+
+  return (
+    <section className="card settings-card auto-backup-section">
+      <h3 className="settings-section-title">{t.autoBackupTitle}</h3>
+      {skipped && <p className="field-error" role="status">{t.autoBackupSkipped}</p>}
+      {items.length === 0 ? (
+        <p className="empty-text">{t.autoBackupEmpty}</p>
+      ) : (
+        <div className="auto-backup-list">
+          {items.map((item, i) => (
+            <div key={`${item.at}-${i}`} className="auto-backup-row">
+              <span>{new Date(item.at).toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn")}</span>
+              <span className="small-muted">{Math.max(1, Math.round((item.size || 0) / 1024))} KB</span>
+              <button type="button" className="ghost-btn" onClick={() => setToRestore(item)}>
+                {t.autoBackupRestore}
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      {toRestore && (
+        <Modal title={t.autoBackupTitle} onClose={() => setToRestore(null)} onConfirm={confirmRestore} confirmLabel={t.autoBackupRestore} busy={busy} t={t}>
+          <p className="modal-text">{t.autoBackupConfirm}</p>
+        </Modal>
+      )}
+    </section>
+  );
+}
+
 function Settings({
   state,
   isOwner,
@@ -2354,6 +2764,8 @@ function Settings({
   onRequestUpgrade,
   onSetAnnouncement,
   onSetCoManagers,
+  onUpdateShare,
+  onRestoreAutoBackup,
   userEmail,
   ledgerId,
   themePreference,
@@ -2435,6 +2847,7 @@ function Settings({
             onRequestUpgrade={onRequestUpgrade}
           />
         )}
+        {userUid && <PinSettingsSection uid={userUid} t={t} showToast={showToast} />}
         {userEmail === MANAGER_EMAIL && (
           <Link className="settings-home-link admin-settings-link" to="/admin">
             {t.adminTitle}
@@ -2533,7 +2946,7 @@ function Settings({
 
         <section className="card settings-card settings-area-data">
           <h3 className="settings-section-title">{t.ledgerDetailsTitle}</h3>
-          <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} lang={lang} t={t} />
+          <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} isOwner={isOwner} lang={lang} t={t} />
         </section>
 
         <section className="card settings-card settings-area-members">
@@ -2550,6 +2963,8 @@ function Settings({
                 onDeleteRequest={setMemberToDelete}
                 onPhone={onUpdatePhone}
                 onQr={setQrMember}
+                onShare={onUpdateShare}
+                canShare={isOwner && canEdit}
                 canEdit={canEdit}
                 t={t}
               />
@@ -2573,7 +2988,7 @@ function Settings({
               const paid = isPaid(state, member.id, month);
               const partial = isPartialPaid(state, member.id, month);
               const partialRemaining = partial
-                ? state.monthlyAmount - memberPaidAmount(state, member.id, month)
+                ? memberDueAmount(state, member, month) - memberPaidAmount(state, member.id, month)
                 : 0;
               const statusText = paid
                 ? t.statusPaid
@@ -2656,6 +3071,7 @@ function Settings({
         <BackupSection
           state={state}
           canEdit={canEdit}
+          isOwner={isOwner}
           ledgerId={ledgerId}
           t={t}
           showToast={showToast}
@@ -2676,6 +3092,11 @@ function Settings({
             return false;
           }}
         />
+
+        {isOwner && (
+          <AutoBackupsSection ledgerId={ledgerId} lang={lang} t={t} showToast={showToast} onRestoreAutoBackup={onRestoreAutoBackup} />
+        )}
+        {userUid && <PinSettingsSection uid={userUid} t={t} showToast={showToast} />}
       </div>
 
       <AuditLogSection state={state} lang={lang} t={t} />
@@ -2781,6 +3202,78 @@ function Settings({
   );
 }
 
+// ---------- Stage 24: local PIN lock screen ----------
+function PinLockScreen({ uid, lang, t, onUnlocked }) {
+  const [pin, setPin] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const remaining = pinLockRemainingSeconds(uid, nowMs);
+
+  useEffect(() => {
+    if (remaining <= 0) return undefined;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [remaining]);
+
+  async function unlock() {
+    if (busy || remaining > 0) return;
+    setError("");
+    if (!isValidPin(pin)) { setError(t.pinInvalid); return; }
+    setBusy(true);
+    const ok = await verifyPin(uid, pin);
+    setBusy(false);
+    if (ok) {
+      onUnlocked();
+    } else {
+      setPin("");
+      setNowMs(Date.now());
+      setError(pinLockRemainingSeconds(uid) > 0 ? fill(t.pinLockout, { seconds: pinLockRemainingSeconds(uid) }) : t.pinWrong);
+    }
+  }
+
+  return (
+    <div className="page page-enter pin-lock-page">
+      <section className="card pin-lock-card">
+        <h2 className="pin-lock-title">{t.pinTitle}</h2>
+        <p className="small-muted">{t.pinLocalNote}</p>
+        <div className="settings-field">
+          <label htmlFor="pin-unlock-input">{t.pinEnter}</label>
+          <input
+            id="pin-unlock-input"
+            className="settings-input"
+            type="password"
+            inputMode="numeric"
+            maxLength="4"
+            autoFocus
+            value={pin}
+            disabled={busy || remaining > 0}
+            aria-invalid={Boolean(error)}
+            onChange={(e) => { setPin(e.target.value.replace(/\D/g, "")); setError(""); }}
+            onKeyDown={(e) => { if (e.key === "Enter") unlock(); }}
+          />
+        </div>
+        {remaining > 0 && <p className="field-error" role="alert">{fill(t.pinLockout, { seconds: remaining })}</p>}
+        {error && remaining <= 0 && <p className="field-error" role="alert">{error}</p>}
+        <button type="button" className="primary-btn pin-unlock-btn" disabled={busy || remaining > 0} onClick={unlock}>
+          {t.pinUnlock}
+        </button>
+        <p className="small-muted" lang={lang === "en" ? "en" : undefined}>{lang === "ar" ? "حماية على الجهاز ده بس" : t.pinLocalNote}</p>
+      </section>
+    </div>
+  );
+}
+
+function routePathFromHash() {
+  try {
+    const hash = window.location.hash || "";
+    const path = hash.replace(/^#/, "").split("?")[0];
+    return path || "/";
+  } catch {
+    return "/";
+  }
+}
+
 // ---------- App root ----------
 
 export default function App() {
@@ -2816,6 +3309,23 @@ export default function App() {
   const [updateAvailable, setUpdateAvailable] = useState(
     () => Boolean(window.__gameyaUpdateAvailable),
   );
+  const [routePath, setRoutePath] = useState(routePathFromHash);
+  const [pinUnlockNonce, setPinUnlockNonce] = useState(0);
+
+  useEffect(() => {
+    function onHash() {
+      setRoutePath(routePathFromHash());
+    }
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("popstate", onHash);
+    // React Router pushState navigations fire neither event.
+    const timer = setInterval(onHash, 1000);
+    return () => {
+      window.removeEventListener("hashchange", onHash);
+      window.removeEventListener("popstate", onHash);
+      clearInterval(timer);
+    };
+  }, []);
 
   function setLang(next) {
     if (next !== "ar" && next !== "en") return;
@@ -3314,6 +3824,64 @@ export default function App() {
     }
   }
 
+  async function handleUpdateShare(id, share) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await updateMemberShare(id, share, ledgerId);
+      showToast(t.shareSaved);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleAuctionBid(memberId, amount) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await addAuctionBid(memberId, amount, ledgerId);
+      showToast(t.auctionSavedToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleAuctionApprove(memberId) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await approveAuctionWinner(memberId, ledgerId);
+      showToast(t.auctionSavedToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleAuctionClear() {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await clearAuction(ledgerId);
+      showToast(t.auctionSavedToast);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleRestoreAutoBackup(item) {
+    if (!isOwner || !canEdit || !item) return false;
+    try {
+      return await restoreLedger({ exportedAt: item.exportedAt || item.at, ledgerId: item.ledgerId, ledger: item.ledger }, ledgerId);
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
   async function handleDeleteLedger(id) {
     if (!user) return false;
     if (id === ledgerId) return false;
@@ -3388,8 +3956,21 @@ export default function App() {
     onToggleLang: toggleLang,
   };
 
+  const managerRoutes = ["/", "/members", "/schedule", "/settings", "/member", "/admin"];
+  const pinUnlockedThisSession = pinUnlockNonce >= 0 && user ? isPinUnlockedForSession(user.uid) : true;
+  const needsPinLock = Boolean(user && state && hasPin(user.uid) && !pinUnlockedThisSession && managerRoutes.includes(routePath));
+
   let content;
-  if (!state) {
+  if (needsPinLock) {
+    content = (
+      <PinLockScreen
+        uid={user.uid}
+        lang={lang}
+        t={t}
+        onUnlocked={() => setPinUnlockNonce((n) => n + 1)}
+      />
+    );
+  } else if (!state) {
     content = (
       <div className="page page-enter" key="loading">
         {loadError ? (
@@ -3428,6 +4009,8 @@ export default function App() {
                 pendingClaims={pendingClaims}
                 onApproveClaim={handleApproveClaim}
                 onRejectClaim={handleRejectClaim}
+                isOwner={isOwner}
+                onAdvanceMonth={handleAdvanceMonth}
               />
             }
           />
@@ -3456,6 +4039,10 @@ export default function App() {
                 canEdit={canEdit}
                 canSwap={isOwner && canEdit}
                 onSwapTurns={handleSwapTurns}
+                canAuction={isOwner && canEdit}
+                onAuctionBid={handleAuctionBid}
+                onAuctionApprove={handleAuctionApprove}
+                onAuctionClear={handleAuctionClear}
                 online={online}
                 fromCache={fromCache}
                 headerProps={headerProps}
@@ -3495,6 +4082,8 @@ export default function App() {
                 onRequestUpgrade={handleRequestUpgrade}
                 onSetAnnouncement={handleSetAnnouncement}
                 onSetCoManagers={handleSetCoManagers}
+                onUpdateShare={handleUpdateShare}
+                onRestoreAutoBackup={handleRestoreAutoBackup}
                 userEmail={user?.email || ""}
                 ledgerId={ledgerId}
                 themePreference={theme.preference}
@@ -3568,6 +4157,8 @@ export default function App() {
                 pendingClaims={pendingClaims}
                 onApproveClaim={handleApproveClaim}
                 onRejectClaim={handleRejectClaim}
+                isOwner={isOwner}
+                onAdvanceMonth={handleAdvanceMonth}
               />
             }
           />
@@ -3580,6 +4171,7 @@ export default function App() {
     <>
       {content}
       {state && <PrintSummarySection state={state} lang={lang} t={t} />}
+      {state && <PdfReportSection state={state} lang={lang} t={t} />}
       {updateAvailable && (
         <div className="update-bar" role="status">
           <span className="update-bar-text">{t.updateAvailableText}</span>

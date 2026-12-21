@@ -66,3 +66,31 @@ Until then the old published rules still allow only Ahmed to write, so
 other users' creates/edits fail gracefully. Token privacy is soft until
 Cloud Functions validate it server-side: ledger reads remain public in
 the rules and the token is checked client-side on the view page.
+
+## Owner admin + manual plan activation (Stage 22) — owner must publish the rules
+
+`#/admin` is visible only when the signed-in email is
+`ahmedsamiiv@gmail.com` (everyone else sees a gate card). The owner sees
+all ledgers, flips a ledger between `free`/`pro` (writes only `plan` +
+an audit-log note + `lastUpdated`), and approves/rejects upgrade
+requests. A signed-in user creates their own request at
+`upgradeRequests/{uid}` (`{email, ledgerId?, createdAt, status:
+"pending", period, amount}`) from the pricing page / settings; approving sets every
+ledger owned by that user to `pro` and marks the request `approved`.
+
+Stage 22 pricing addition: «العيلة بلس» is 49 EGP/month or 490 EGP/year
+(2 months free, 41 EGP/month equivalent). The chosen period is stored on
+the request (`monthly` 49 / `annual` 490); approving stamps each ledger
+with `planPeriod` and `planExpiresAt` (now + 30 or + 365 days). An
+expired pro behaves as free for limits and shows a renewal banner in
+settings. The rules now also allow the admin to write
+`planPeriod`/`planExpiresAt` and require the period/amount pair on
+request creation — publish them together with the rest.
+
+**Do not publish yet — the owner publishes `firestore.rules` after
+deploy** (Firebase console → Firestore Database → Rules, or
+`firebase deploy --only firestore:rules`). The new rules add the
+`upgradeRequests` match (create own; read/update admin only) and the
+admin-only `plan`/`log`/`lastUpdated` update on ledgers. Until they are
+published, admin plan flips and request creation fail gracefully
+(write-error / "غير متاح" for the push count).

@@ -43,7 +43,12 @@ import {
   parseLedgerMembersCount,
   MANAGER_EMAIL,
   FREE_LIMIT_ERROR_CODE,
+  createUpgradeRequest,
+  isPlanActive,
+  isPlanExpired,
 } from "./data/store";
+import { Admin } from "./pages/Admin";
+import { Pricing } from "./pages/Pricing";
 import {
   STRINGS,
   LANG_STORAGE_KEY,
@@ -1529,7 +1534,7 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
 // between them, create a new one (free plan: one ledger), and delete a
 // non-current one after typing its name exactly. Listing can fail
 // (rules not published yet) — that shows an error state.
-function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger, onDeleteLedger }) {
+function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger, onDeleteLedger, currentPlan, currentPlanExpiresAt, currentMembersCount, onRequestUpgrade }) {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const sectionRef = useRef(null);
@@ -1559,7 +1564,7 @@ function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger,
   }, [userUid]);
 
   const atFreeLimit = Boolean(
-    ledgers && ledgers.length >= 1 && !ledgers.some((entry) => entry.plan === "pro"),
+    ledgers && ledgers.length >= 1 && !ledgers.some((entry) => isPlanActive(entry)),
   );
   const canUseCreate = Boolean(userUid) && !atFreeLimit;
 
@@ -1648,9 +1653,73 @@ function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger,
     }
   }
 
+  const currentPlanEntry = { plan: currentPlan, planExpiresAt: currentPlanExpiresAt };
+  const isProPlan =
+    isPlanActive(currentPlanEntry) || Boolean(ledgers?.some((entry) => isPlanActive(entry)));
+  const hasExpiredPro =
+    !isProPlan &&
+    (isPlanExpired(currentPlanEntry) ||
+      Boolean(ledgers?.some((entry) => isPlanExpired(entry))));
+  const activePlanExpiresAt = isPlanActive(currentPlanEntry)
+    ? currentPlanExpiresAt
+    : ledgers?.find((entry) => isPlanActive(entry))?.planExpiresAt ?? null;
+  const activeExpiryText =
+    isProPlan && activePlanExpiresAt
+      ? fill(t.planExpiresOn, {
+          date: new Date(activePlanExpiresAt).toLocaleDateString(
+            lang === "en" ? "en-US" : "ar-EG-u-nu-latn",
+            { day: "numeric", month: "short", year: "numeric" },
+          ),
+        })
+      : null;
+
   return (
     <section className="card settings-card settings-area-ledgers" id="my-ledgers" ref={sectionRef}>
       <h3 className="settings-section-title">{t.myLedgersTitle}</h3>
+
+      <div className="plan-card" role="status">
+        <span className="plan-card-label">{t.currentPlanLabel}</span>
+        <span className={"chip plan-badge " + (isProPlan ? "chip-paid" : "chip-unpaid")}>
+          {isProPlan ? t.planPro : t.planFree}
+        </span>
+        {!isProPlan && ledgers !== null && (
+          <>
+            <span className="small-muted">{fill(t.planLimitsLedgers, { count: ledgers.length })}</span>
+            <span className="small-muted">
+              {fill(t.planLimitsMembers, { count: currentMembersCount ?? 0 })}
+            </span>
+            {onRequestUpgrade && !hasExpiredPro && (
+              <button
+                type="button"
+                className="primary-btn plan-request-btn"
+                onClick={() => onRequestUpgrade("annual")}
+              >
+                {t.requestUpgrade}
+              </button>
+            )}
+          </>
+        )}
+        {isProPlan && (
+          <>
+            <span className="small-muted">{t.planUnlimited}</span>
+            {activeExpiryText && <span className="small-muted">{activeExpiryText}</span>}
+          </>
+        )}
+        {hasExpiredPro && (
+          <div className="plan-renewal-banner" role="status">
+            <span>{t.planExpiredBanner}</span>
+            {onRequestUpgrade && (
+              <button
+                type="button"
+                className="primary-btn plan-request-btn"
+                onClick={() => onRequestUpgrade("annual")}
+              >
+                {t.requestUpgrade}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
 
       {ledgers === null ? (
         <p className="empty-text">{t.ledgersLoading}</p>
@@ -1710,8 +1779,13 @@ function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger,
       {atFreeLimit && (
         <div className="free-limit-card" role="status">
           <p className="empty-text">{t.freeLimitMessage}</p>
-          <button type="button" className="primary-btn" disabled>
-            {t.upgradePlan} · {t.comingSoon}
+          <button
+            type="button"
+            className="primary-btn"
+            disabled={!onRequestUpgrade}
+            onClick={() => onRequestUpgrade?.("annual")}
+          >
+            {t.requestUpgrade}
           </button>
         </div>
       )}
@@ -1833,6 +1907,8 @@ function Settings({
   onResetLedger,
   onCreateLedger,
   onDeleteLedger,
+  onRequestUpgrade,
+  userEmail,
   ledgerId,
   themePreference,
   onThemePreferenceChange,
@@ -1907,7 +1983,16 @@ function Settings({
             showToast={showToast}
             onCreateLedger={onCreateLedger}
             onDeleteLedger={onDeleteLedger}
+            currentPlan={state.plan}
+            currentPlanExpiresAt={state.planExpiresAt}
+            currentMembersCount={state.members.length}
+            onRequestUpgrade={onRequestUpgrade}
           />
+        )}
+        {userEmail === MANAGER_EMAIL && (
+          <Link className="settings-home-link admin-settings-link" to="/admin">
+            {t.adminTitle}
+          </Link>
         )}
       </div>
     );
@@ -1989,7 +2074,16 @@ function Settings({
           showToast={showToast}
           onCreateLedger={onCreateLedger}
           onDeleteLedger={onDeleteLedger}
+          currentPlan={state.plan}
+          currentMembersCount={state.members.length}
+          onRequestUpgrade={onRequestUpgrade}
         />
+
+        {userEmail === MANAGER_EMAIL && (
+          <Link className="settings-home-link admin-settings-link" to="/admin">
+            {t.adminTitle}
+          </Link>
+        )}
 
         <section className="card settings-card settings-area-data">
           <h3 className="settings-section-title">{t.ledgerDetailsTitle}</h3>
@@ -2665,6 +2759,20 @@ export default function App() {
     }
   }
 
+  async function handleRequestUpgrade(period = "annual") {
+    if (!user) {
+      showToast(t.signInRequired);
+      return;
+    }
+    try {
+      await createUpgradeRequest({ ledgerId, period });
+      showToast(t.upgradeRequested);
+    } catch (err) {
+      if (err?.code === "auth-required") showToast(t.signInRequired);
+      else showToast(t.upgradeRequestFailed);
+    }
+  }
+
   async function handleDeleteLedger(id) {
     if (!user) return false;
     if (id === ledgerId) return false;
@@ -2837,12 +2945,29 @@ export default function App() {
                 onResetLedger={handleResetLedger}
                 onCreateLedger={handleCreateLedger}
                 onDeleteLedger={handleDeleteLedger}
+                onRequestUpgrade={handleRequestUpgrade}
+                userEmail={user?.email || ""}
                 ledgerId={ledgerId}
                 themePreference={theme.preference}
                 onThemePreferenceChange={theme.setPreference}
                 lang={lang}
                 t={t}
                 onLangChange={setLang}
+              />
+            }
+          />
+          <Route
+            path="/pricing"
+            element={<Pricing t={t} user={user} />}
+          />
+          <Route
+            path="/admin"
+            element={
+              <Admin
+                user={user}
+                lang={lang}
+                t={t}
+                showToast={showToast}
               />
             }
           />

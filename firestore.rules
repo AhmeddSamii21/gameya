@@ -22,6 +22,25 @@ service cloud.firestore {
              .hasOnly(['ownerUid', 'ownerEmail', 'plan', 'memberToken', 'createdAt', 'lastUpdated']);
       allow delete: if request.auth != null
         && resource.data.get('ownerUid', '') == request.auth.uid;
+      // Owner-admin plan activation (Stage 22): the admin may flip only
+      // the plan fields (plus the audit log entry and lastUpdated).
+      allow update: if request.auth != null
+        && request.auth.token.email == 'ahmedsamiiv@gmail.com'
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['plan', 'planPeriod', 'planExpiresAt', 'log', 'lastUpdated']);
+    }
+    match /upgradeRequests/{uid} {
+      // A signed-in user creates their own pending request only.
+      allow create: if request.auth != null
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['email', 'ledgerId', 'createdAt', 'status', 'period', 'amount'])
+        && request.resource.data.status == 'pending'
+        && request.resource.data.email == request.auth.token.email
+        && ((request.resource.data.period == 'monthly' && request.resource.data.amount == 49)
+          || (request.resource.data.period == 'annual' && request.resource.data.amount == 490));
+      // Only the admin reads or updates (approve/reject) requests.
+      allow read, update: if request.auth != null
+        && request.auth.token.email == 'ahmedsamiiv@gmail.com';
     }
     match /subscriptions/{subId} {
       allow create, update: if request.resource.data.keys().hasOnly(['ledgerId', 'memberId', 'token', 'lang', 'createdAt', 'lastSent']) && request.resource.data.ledgerId is string && request.resource.data.memberId is string && request.resource.data.token is string && request.resource.data.token.size() > 20 && request.resource.data.token.size() < 500;

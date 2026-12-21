@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { STRINGS } from "../i18n";
+import { PeriodToggle } from "./Pricing";
 
 function BellIcon() {
   return (
@@ -61,6 +63,8 @@ const PRO_FEATURES = ["proFeature1", "proFeature2", "proFeature3"];
 export function Landing({ lang, onLangChange, t }) {
   const [params] = useSearchParams();
   const showSignInPrompt = params.get("prompt") === "signin";
+  const [period, setPeriod] = useState("annual");
+  const annual = period === "annual";
 
   return (
     <div className="page landing-page">
@@ -143,6 +147,9 @@ export function Landing({ lang, onLangChange, t }) {
         <section className="lp-section" id="lp-pricing">
           <h2 className="lp-section-title">{t.pricingTitle}</h2>
           <p className="lp-section-subtitle">{t.pricingSubtitle}</p>
+          <div className="lp-period-toggle">
+            <PeriodToggle period={period} onChange={setPeriod} t={t} />
+          </div>
           <div className="lp-pricing-grid">
             <article className="lp-card lp-price-card">
               <h3 className="lp-plan-name">{t.freePlanName}</h3>
@@ -155,11 +162,15 @@ export function Landing({ lang, onLangChange, t }) {
                   </li>
                 ))}
               </ul>
+              <Link to="/login?new=1" className="lp-plan-btn lp-plan-btn-outline">
+                {t.pricingStartFree}
+              </Link>
             </article>
             <article className="lp-card lp-price-card lp-price-pro">
-              <span className="lp-pro-badge">{t.comingSoon}</span>
+              <span className="lp-pro-badge">{t.mostPopular}</span>
               <h3 className="lp-plan-name">{t.proPlanName}</h3>
-              <div className="lp-price">{t.proPrice}</div>
+              <div className="lp-price">{annual ? t.proPriceAnnual : t.proPriceMonthly}</div>
+              {annual && <p className="lp-price-note">{t.proPriceAnnualPerMonth}</p>}
               <ul className="lp-feature-list">
                 {PRO_FEATURES.map((key) => (
                   <li key={key}>
@@ -168,6 +179,9 @@ export function Landing({ lang, onLangChange, t }) {
                   </li>
                 ))}
               </ul>
+              <Link to={`/pricing?period=${period}`} className="lp-plan-btn lp-plan-btn-white">
+                {t.requestUpgrade}
+              </Link>
             </article>
           </div>
         </section>

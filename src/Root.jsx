@@ -9,6 +9,7 @@ import { Onboarding } from "./pages/Onboarding";
 import { Pricing } from "./pages/Pricing";
 import { Terms } from "./pages/Terms";
 import { Privacy } from "./pages/Privacy";
+import { Admin } from "./pages/Admin";
 import App from "./App";
 
 function hashPathOf() {
@@ -208,7 +209,11 @@ function Root() {
           }
         />
         <Route path="/onboarding" element={<Navigate to="/?prompt=signin" replace />} />
-        <Route path="/pricing" element={<Pricing t={t} />} />
+        <Route path="/pricing" element={<Pricing t={t} user={null} />} />
+        <Route
+          path="/admin"
+          element={<Admin user={null} lang={lang} t={t} />}
+        />
         <Route path="/terms" element={<Terms t={t} />} />
         <Route path="/privacy" element={<Privacy t={t} />} />
         <Route path="*" element={<Navigate to="/" replace />} />

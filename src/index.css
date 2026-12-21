@@ -1048,6 +1048,37 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .free-limit-card { margin-top: 16px; }
 .free-limit-card .primary-btn:disabled { opacity: .55; cursor: not-allowed; }
 
+/* Plan card (Settings) + badges */
+.plan-card { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--primary-tint); }
+.plan-card-label { font-weight: 700; font-size: 14px; }
+.plan-badge { min-height: 0; padding: 4px 12px; font-size: 13px; }
+.plan-request-btn { min-height: 40px; padding: 8px 16px; }
+.pricing-request-note { margin-top: 10px; }
+
+/* Owner admin page */
+.admin-page { display: flex; flex-direction: column; gap: 16px; }
+.admin-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.admin-gate { text-align: center; }
+.admin-settings-link { display: inline-block; margin: 4px 0 12px; }
+.admin-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 12px; }
+.admin-stat-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); padding: 16px; display: flex; flex-direction: column; gap: 6px; text-align: center; }
+.admin-stat-value { font-size: 26px; font-weight: 800; color: var(--primary-dark); }
+.admin-stat-label { color: var(--muted); font-size: 13px; font-weight: 600; }
+.admin-section { display: flex; flex-direction: column; gap: 12px; }
+.admin-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.admin-search { flex: 1 1 220px; margin: 0; }
+.admin-table-wrap { overflow-x: auto; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 14px; min-width: 720px; }
+.admin-table th, .admin-table td { padding: 10px 8px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: middle; white-space: nowrap; }
+.admin-table th { color: var(--muted); font-size: 13px; }
+.admin-ledger-name { font-weight: 700; }
+.admin-row-actions, .admin-request-actions { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.admin-action-btn { min-height: 36px; padding: 6px 12px; font-size: 13px; }
+.admin-open-link { display: inline-flex; align-items: center; text-decoration: none; }
+.admin-requests { display: flex; flex-direction: column; }
+.admin-request-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.admin-request-info { display: flex; flex-direction: column; gap: 2px; }
+
 .signout-btn {
   min-height: 36px;
   padding: 0 16px;
@@ -1977,7 +2008,7 @@ a.manager-btn {
 .lp-price {
   margin: 8px 0 16px;
   font-family: "Baloo Bhaijaan 2", sans-serif;
-  font-size: 28px;
+  font-size: 36px;
   font-weight: 700;
   color: var(--primary);
 }
@@ -2058,3 +2089,171 @@ a.manager-btn {
 }
 
 .lp-footer-links a:hover { color: var(--primary); }
+
+/* Landing pricing cards: same CTAs as #/pricing */
+.lp-price-card { display: flex; flex-direction: column; }
+.lp-price-card .lp-feature-list { flex: 1; }
+.lp-plan-btn {
+  margin-top: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 12px 24px;
+  border-radius: 999px;
+  min-height: 48px;
+}
+.lp-plan-btn-outline { border: 2px solid var(--primary); color: var(--primary); background: transparent; }
+.lp-plan-btn-white { background: #FFFFFF; color: #173E6E; border: none; }
+
+/* ---------- Pricing page (Stage 22 layout) + period toggle ---------- */
+.period-toggle {
+  display: inline-flex;
+  gap: 4px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 5px;
+  box-shadow: var(--shadow-card);
+}
+.period-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 14px;
+  padding: 9px 20px;
+  border-radius: 999px;
+  cursor: pointer;
+  min-height: 40px;
+}
+.period-toggle-btn.active { background: var(--primary); color: #FFFFFF; }
+.lp-period-toggle { display: flex; justify-content: center; margin-bottom: 20px; }
+.lp-price-note { margin: -6px 0 14px; color: var(--muted); font-size: 13px; }
+.lp-price-pro .lp-price-note { color: rgba(255, 255, 255, .75); }
+.lp-pro-badge { background: var(--paid); color: #FFFFFF; }
+
+.page.pricing-page {
+  max-width: 1080px;
+  width: 100%;
+  padding: clamp(16px, 3vw, 24px) clamp(16px, 3vw, 24px) 80px;
+}
+.pricing2-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.pricing2-main { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.pricing2-title {
+  margin: 24px 0 8px;
+  font-family: "Baloo Bhaijaan 2", sans-serif;
+  font-size: 32px;
+  font-weight: 700;
+  color: var(--ink);
+}
+.pricing2-subtitle { margin: 0 0 24px; color: var(--muted); font-size: 15px; line-height: 1.8; }
+.pricing2-main .period-toggle { margin-bottom: 28px; }
+.pricing2-cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  width: 100%;
+  text-align: start;
+}
+@media (min-width: 720px) {
+  .pricing2-cards { grid-template-columns: 1fr 1fr; }
+}
+.pricing2-card {
+  background: var(--card);
+  border-radius: 26px;
+  padding: 24px;
+  box-shadow: var(--shadow-card);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+.pricing2-plan-name { margin: 0; font-size: 20px; font-weight: 700; color: var(--ink); }
+.pricing2-price {
+  margin: 10px 0 18px;
+  font-family: "Baloo Bhaijaan 2", sans-serif;
+  font-size: 36px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--primary);
+}
+.pricing2-price-note { margin: -10px 0 18px; color: var(--muted); font-size: 14px; }
+.pricing2-features {
+  list-style: none;
+  margin: 0 0 22px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 14px;
+  color: var(--ink);
+  flex: 1;
+}
+.pricing2-features li { display: flex; align-items: center; gap: 8px; }
+.pricing2-features li svg { color: var(--paid); flex-shrink: 0; }
+.pricing2-outline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+  border: 2px solid var(--primary);
+  color: var(--primary);
+  background: transparent;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 12px 24px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pricing2-card-pro { background: #173E6E; color: #FFFFFF; }
+.pricing2-card-pro .pricing2-plan-name,
+.pricing2-card-pro .pricing2-price { color: #FFFFFF; }
+.pricing2-card-pro .pricing2-features { color: #FFFFFF; }
+.pricing2-card-pro .pricing2-features li svg { color: #FFFFFF; }
+.pricing2-card-pro .pricing2-price-note { color: rgba(255, 255, 255, .75); }
+.pricing2-pro-badge {
+  position: absolute;
+  top: 18px;
+  left: 18px;
+  background: var(--paid);
+  color: #FFFFFF;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 5px 12px;
+  border-radius: 999px;
+}
+.pricing2-white-btn {
+  border: none;
+  background: #FFFFFF;
+  color: #173E6E;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 13px 24px;
+  border-radius: 999px;
+  cursor: pointer;
+  min-height: 48px;
+}
+.pricing2-white-btn:disabled { opacity: .65; cursor: not-allowed; }
+.pricing2-request-note { margin: 12px 0 0; font-size: 13px; }
+.pricing2-pay-card { width: 100%; margin-top: 16px; text-align: center; align-items: center; }
+.pricing2-pay-title { margin: 0 0 8px; font-size: 18px; font-weight: 700; color: var(--ink); }
+.pricing2-pay-text { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.9; max-width: 560px; }
+.pricing2-disclaimer { margin: 20px 0 0; color: var(--muted); font-size: 12px; text-align: center; line-height: 1.8; }
+
+/* Expired-pro renewal banner (Settings) */
+.plan-renewal-banner {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  background: var(--offline-bg);
+  color: var(--amber);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  font-size: 14px;
+  font-weight: 600;
+}

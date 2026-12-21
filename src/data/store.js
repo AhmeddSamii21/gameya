@@ -15,6 +15,7 @@ import {
   runTransaction,
   query,
   where,
+  updateDoc,
 } from "firebase/firestore";
 import {
   onAuthStateChanged,
@@ -51,6 +52,39 @@ export function generateMemberToken() {
 export const FREE_LIMIT_ERROR_CODE = "free-ledger-limit";
 export const FREE_MEMBER_LIMIT_ERROR_CODE = "free-member-limit";
 export const FREE_MEMBER_LIMIT = 10;
+
+// «العيلة بلس» (Pro) manual pricing (Stage 22 addition): the chosen
+// period is stored on the upgrade request, and approving stamps each
+// ledger with planPeriod + planExpiresAt. An expired pro behaves as
+// free for limits (see isPlanActive).
+export const PLAN_PERIODS = {
+  monthly: { amount: 49, days: 30 },
+  annual: { amount: 490, days: 365 },
+};
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export function normalizePlanPeriod(period) {
+  return period === "annual" ? "annual" : "monthly";
+}
+
+export function planPriceForPeriod(period) {
+  return PLAN_PERIODS[normalizePlanPeriod(period)].amount;
+}
+
+// Pro is active when plan is "pro" and it has not expired. A missing
+// planExpiresAt (legacy manual activations, e.g. the family ledger)
+// never expires.
+export function isPlanActive(entry, nowMs = Date.now()) {
+  if (!entry || entry.plan !== "pro") return false;
+  const expiresAt = createdAtMs(entry.planExpiresAt);
+  return expiresAt === null || expiresAt > nowMs;
+}
+
+export function isPlanExpired(entry, nowMs = Date.now()) {
+  if (!entry || entry.plan !== "pro") return false;
+  const expiresAt = createdAtMs(entry.planExpiresAt);
+  return expiresAt !== null && expiresAt <= nowMs;
+}
 
 // Claim the family ledger for Ahmed exactly once: only when it has no
 // ownerUid yet. An existing ownerUid is never overwritten. Missing
@@ -830,6 +864,8 @@ export async function listMyLedgers(uid) {
       ownerUid: typeof data.ownerUid === "string" ? data.ownerUid : "",
       ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
       plan: typeof data.plan === "string" ? data.plan : "free",
+      planPeriod: normalizePlanPeriod(data.planPeriod),
+      planExpiresAt: createdAtMs(data.planExpiresAt),
     };
   });
   ledgers.sort((a, b) => {
@@ -867,7 +903,7 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     throw err;
   }
   const owned = await listMyLedgers(owner.uid);
-  const isPro = owned.some((entry) => entry.plan === "pro");
+  const isPro = owned.some((entry) => isPlanActive(entry));
   if (!isPro && owned.length >= 1) {
     const err = new Error("الخطة المجانية جمعية واحدة — رقّي خطتك");
     err.code = FREE_LIMIT_ERROR_CODE;
@@ -969,4 +1005,182 @@ export async function savePushSubscription(subId, data) {
 
 export async function deletePushSubscription(subId) {
   await deleteDoc(doc(db, "subscriptions", subId));
+}
+
+// --- Owner admin + upgrade requests (Stage 22) ----------------------------
+// Manual plan activation: the owner (ahmedsamiiv@gmail.com) lists every
+// ledger, flips a ledger's plan field (with an audit-log note), and
+// approves/rejects upgrade requests. Nothing here is reachable by other
+// users in the UI; the matching rules live in firestore.rules (publish
+// them separately — see README).
+
+function createdAtMs(value) {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (value && typeof value === "object") {
+    if (typeof value.toDate === "function") {
+      const date = value.toDate();
+      return date instanceof Date && Number.isFinite(date.getTime()) ? date.getTime() : null;
+    }
+    if (typeof value.seconds === "number") return value.seconds * 1000;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const ms = new Date(value).getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  return null;
+}
+
+// Every ledger for the admin table, newest first (missing createdAt last).
+export async function listAllLedgersAdmin() {
+  const snap = await getDocs(collection(db, "ledgers"));
+  const ledgers = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      name: typeof data.name === "string" && data.name ? data.name : d.id,
+      ownerUid: typeof data.ownerUid === "string" ? data.ownerUid : "",
+      ownerEmail: typeof data.ownerEmail === "string" ? data.ownerEmail : "",
+      plan: data.plan === "pro" ? "pro" : "free",
+      planPeriod: normalizePlanPeriod(data.planPeriod),
+      planExpiresAt: createdAtMs(data.planExpiresAt),
+      membersCount: Array.isArray(data.members) ? data.members.length : 0,
+      currentMonth: typeof data.currentMonth === "number" ? data.currentMonth : 1,
+      currentMonthLabel:
+        typeof data.currentMonthLabel === "string" ? data.currentMonthLabel : "",
+      createdAt: createdAtMs(data.createdAt),
+    };
+  });
+  ledgers.sort((a, b) => {
+    if (a.createdAt === null && b.createdAt === null) return a.name.localeCompare(b.name);
+    if (a.createdAt === null) return 1;
+    if (b.createdAt === null) return -1;
+    return b.createdAt - a.createdAt;
+  });
+  return ledgers;
+}
+
+// Flip one ledger's plan. Writes only plan (+ planPeriod/planExpiresAt
+// when given or defaulted), log (audit note) and lastUpdated (added by
+// mutateLedger) — no other field changes. Activating pro defaults to a
+// monthly period expiring in 30 days; approving a request passes the
+// requested period/expiry explicitly, which also renews an expired pro.
+export async function setLedgerPlanAdmin(ledgerId, plan, { period, expiresAt } = {}) {
+  const next = plan === "pro" ? "pro" : "free";
+  const cleanPeriod = normalizePlanPeriod(period);
+  const cleanExpiresAt =
+    typeof expiresAt === "number" && Number.isFinite(expiresAt)
+      ? expiresAt
+      : Date.now() + PLAN_PERIODS[cleanPeriod].days * DAY_MS;
+  await mutateLedger((state) => {
+    const currentExpiresAt = createdAtMs(state.planExpiresAt);
+    const alreadyPro =
+      state.plan === "pro" &&
+      (currentExpiresAt === null || currentExpiresAt > Date.now()) &&
+      normalizePlanPeriod(state.planPeriod) === cleanPeriod;
+    if (next === "pro" && alreadyPro && typeof expiresAt !== "number") return null;
+    if (
+      next === "free" &&
+      state.plan !== "pro" &&
+      currentExpiresAt === null &&
+      state.planPeriod == null
+    ) {
+      return null;
+    }
+    return {
+      plan: next,
+      planPeriod: next === "pro" ? cleanPeriod : null,
+      planExpiresAt: next === "pro" ? cleanExpiresAt : null,
+      log: withLog(state, logEntry(next === "pro" ? "plan-pro" : "plan-free", { plan: next })),
+    };
+  }, ledgerId);
+}
+
+// Push subscription count for the admin stats, or null when unreadable
+// (rules not published yet / signed out) so the UI can show "غير متاح".
+export async function countPushSubscriptionsAdmin() {
+  try {
+    const snap = await getDocs(collection(db, "subscriptions"));
+    return snap.size;
+  } catch {
+    return null;
+  }
+}
+
+// --- Upgrade requests -------------------------------------------------------
+// One doc per requesting user: upgradeRequests/{uid}. Created by the
+// signed-in user themselves with status "pending"; only the admin reads
+// or updates them (see firestore.rules).
+
+export async function createUpgradeRequest({ ledgerId, period } = {}) {
+  const user = auth.currentUser;
+  if (!user) {
+    const err = new Error("سجّل دخول الأول");
+    err.code = "auth-required";
+    throw err;
+  }
+  const cleanPeriod = normalizePlanPeriod(period);
+  const data = {
+    email: user.email || "",
+    createdAt: Date.now(),
+    status: "pending",
+    period: cleanPeriod,
+    amount: PLAN_PERIODS[cleanPeriod].amount,
+  };
+  const cleanLedgerId = typeof ledgerId === "string" ? normalizeLedgerId(ledgerId) : "";
+  if (cleanLedgerId) data.ledgerId = cleanLedgerId;
+  await setDoc(doc(db, "upgradeRequests", user.uid), data);
+  return true;
+}
+
+export async function listUpgradeRequestsAdmin() {
+  const snap = await getDocs(collection(db, "upgradeRequests"));
+  const requests = snap.docs.map((d) => {
+    const data = d.data() || {};
+    return {
+      id: d.id,
+      email: typeof data.email === "string" ? data.email : "",
+      ledgerId: typeof data.ledgerId === "string" ? data.ledgerId : "",
+      createdAt: createdAtMs(data.createdAt),
+      status: typeof data.status === "string" ? data.status : "pending",
+      // Legacy requests (before period pricing) fall back to monthly/49.
+      period: normalizePlanPeriod(data.period),
+      amount:
+        typeof data.amount === "number" && Number.isFinite(data.amount)
+          ? data.amount
+          : planPriceForPeriod(data.period),
+    };
+  });
+  requests.sort((a, b) => {
+    if (a.createdAt === null && b.createdAt === null) return a.email.localeCompare(b.email);
+    if (a.createdAt === null) return 1;
+    if (b.createdAt === null) return -1;
+    return b.createdAt - a.createdAt;
+  });
+  return requests;
+}
+
+export async function setUpgradeRequestStatusAdmin(uid, status) {
+  const next = status === "approved" || status === "rejected" ? status : "pending";
+  await updateDoc(doc(db, "upgradeRequests", uid), { status: next });
+}
+
+// Approve: every ledger owned by the requesting user becomes pro for
+// the requested period (30 days monthly / 365 annual, each with its own
+// audit note), then the request is marked approved.
+export async function approveUpgradeRequestAdmin(request) {
+  const uid = request?.id || request?.uid || "";
+  if (!uid) throw new Error("طلب الترقية ناقص");
+  const period = normalizePlanPeriod(request?.period);
+  const expiresAt = Date.now() + PLAN_PERIODS[period].days * DAY_MS;
+  const owned = await listMyLedgers(uid);
+  for (const entry of owned) {
+    await setLedgerPlanAdmin(entry.id, "pro", { period, expiresAt });
+  }
+  await setUpgradeRequestStatusAdmin(uid, "approved");
+}
+
+export async function rejectUpgradeRequestAdmin(request) {
+  const uid = request?.id || request?.uid || "";
+  if (!uid) throw new Error("طلب الترقية ناقص");
+  await setUpgradeRequestStatusAdmin(uid, "rejected");
 }

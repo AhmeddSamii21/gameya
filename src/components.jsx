@@ -913,6 +913,8 @@ const LOG_ACTION_KEYS = {
   "member-add": "logMemberAdd",
   "member-delete": "logMemberDelete",
   settings: "logSettings",
+  "plan-pro": "logPlanPro",
+  "plan-free": "logPlanFree",
 };
 
 export function AuditLogSection({ state, lang, t }) {

@@ -72,7 +72,15 @@ import {
   clearAuction,
   listAutoBackups,
   autoBackupSkippedAt,
+  normalizePhone,
 } from "./data/store";
+import {
+  currentMonthForecast,
+  futureForecast,
+  earlyRiskMembers,
+  anomalyMembers,
+  hasDueDate,
+} from "./forecast";
 import {
   hasPin,
   isValidPin,
@@ -118,6 +126,9 @@ import {
   AuditLogSection,
   MemberProfile,
   PushRemindersCard,
+  ReliabilityChip,
+  StreakBadge,
+  AnomalyChip,
 } from "./components";
 import { onForegroundPushMessage } from "./push";
 
@@ -383,6 +394,11 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
   const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
   const monthTotalDue = totalDueAmount(state, month);
   const lateFeeNow = applicableLateFee(state, month);
+  const monthForecast = currentMonthForecast(state);
+  const dueDateSet = hasDueDate(state);
+  const riskMembers = earlyRiskMembers(state);
+  const anomalyList = anomalyMembers(state);
+  const riskSectionMembers = [...riskMembers, ...anomalyList.filter((m) => !riskMembers.some((r) => r.id === m.id))];
   const [autoAdvanceDismissedNow, setAutoAdvanceDismissedNow] = useState(false);
   let autoAdvanceStoredDismissed = false;
   try {
@@ -530,6 +546,24 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
           </div>
 
           {info && <p className="small-muted">{info.label}</p>}
+
+          {isOwner && (
+            <div>
+              <div className="hairline" />
+              <h3 className="section-title">{t.monthForecastTitle}</h3>
+              {!dueDateSet ? (
+                <p className="small-muted">{t.forecastNeedsDueDate}</p>
+              ) : monthForecast.available ? (
+                <>
+                  <LeaderRow label={t.expectedCompletionPct} value={`${monthForecast.pct}%`} />
+                  <LeaderRow label={t.expectedCollected} value={amountLabel(monthForecast.expectedAmount)} />
+                  <p className="forecast-basis">{t.forecastBasis}</p>
+                </>
+              ) : (
+                <p className="small-muted">{t.forecastTooEarly}</p>
+              )}
+            </div>
+          )}
         </section>
 
         <div className="home-col">
@@ -564,6 +598,44 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
           </section>
         </div>
       </div>
+
+      {isOwner && dueDateSet && (
+        <section className="card" aria-label={t.earlyRiskTitle}>
+          <h2 className="section-title">{t.earlyRiskTitle}</h2>
+          {riskSectionMembers.length === 0 ? (
+            <p className="empty-text">{t.earlyRiskEmpty}</p>
+          ) : (
+            riskSectionMembers.map((member) => {
+              const waNumber = normalizePhone(member.phone);
+              const remindText = buildReminderText(state, member, info, memberLink(member.id, ledgerId, state.memberToken), lang);
+              const waHref = waNumber
+                ? `https://wa.me/${waNumber}?text=${encodeURIComponent(remindText)}`
+                : `https://wa.me/?text=${encodeURIComponent(remindText)}`;
+              return (
+                <div key={member.id} className="risk-row">
+                  <div className="risk-info">
+                    <span className="member-name">{member.name}</span>
+                    <p className="reliability-chip-row" style={{ marginTop: 0 }}>
+                      <ReliabilityChip state={state} memberId={member.id} t={t} />
+                      <AnomalyChip state={state} memberId={member.id} t={t} />
+                    </p>
+                  </div>
+                  <span className="member-amount">{amountLabel(memberDueAmount(state, member, month) - memberPaidAmount(state, member.id, month))}</span>
+                  <a
+                    className="remind-btn"
+                    href={waHref}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={fill(t.remindMemberAria, { name: member.name })}
+                  >
+                    {t.remindButton}
+                  </a>
+                </div>
+              );
+            })
+          )}
+        </section>
+      )}
 
       <BottomButton
         label={t.sendLedgerToMembers}
@@ -642,7 +714,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
 
 // ---------- Members: "/members" ----------
 
-function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fromCache, t, ledgerId }) {
+function Members({ state, canEdit, isOwner = false, headerProps, onAdd, onShareMember, online, fromCache, lang, t, ledgerId }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const [searchTerm, setSearchTerm] = useState("");
@@ -727,7 +799,16 @@ function Members({ state, canEdit, headerProps, onAdd, onShareMember, online, fr
                 }}
               >
                 <span className="num">{index + 1}</span>
-                <span className="t-name">{member.name}</span>
+                <span className={"t-name" + (isOwner ? " t-name-stack" : "")}>
+                  {member.name}
+                  {isOwner && (
+                    <>
+                      <ReliabilityChip state={state} memberId={member.id} t={t} />
+                      <StreakBadge state={state} memberId={member.id} lang={lang} t={t} />
+                      <AnomalyChip state={state} memberId={member.id} t={t} />
+                    </>
+                  )}
+                </span>
                 <span className="t-role">{role}</span>
                 {partial ? (
                   <span className="chip chip-partial status-partial">
@@ -825,7 +906,7 @@ function SwapConfirmModal({ a, b, warn, busy, onClose, onConfirm, t }) {
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, canSwap, canAuction, onAuctionBid, onAuctionApprove, onAuctionClear, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
+function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuctionBid, onAuctionApprove, onAuctionClear, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
@@ -949,6 +1030,32 @@ function Schedule({ state, canEdit, canSwap, canAuction, onAuctionBid, onAuction
           </div>
         ))}
       </section>
+
+      {isOwner && (
+        <section className="card future-forecast-card" aria-label={t.futureForecastTitle}>
+          <h2 className="section-title">{t.futureForecastTitle}</h2>
+          {futureForecast(state).length === 0 ? (
+            <p className="empty-text">{t.lastMonthNote}</p>
+          ) : (
+            <>
+              {futureForecast(state).map((row) => (
+                <div key={row.month} className="risk-row">
+                  <div className="risk-info">
+                    <span className="member-name">{row.receiver ? row.receiver.name : "—"}</span>
+                    <span className="small-muted">
+                      {fill(t.monthOf, { n: row.month })} · {t.receiver}
+                    </span>
+                  </div>
+                  <span className="member-amount">
+                    {t.expectedCollected}: {formatMoney(row.expectedAmount)} {t.currencyUnit}
+                  </span>
+                </div>
+              ))}
+              <p className="forecast-basis">{t.forecastBasis}</p>
+            </>
+          )}
+        </section>
+      )}
 
       {(canAuction || auction) && (
         <section className="card auction-card">
@@ -4020,6 +4127,7 @@ export default function App() {
               <Members
                 state={state}
                 canEdit={canEdit}
+                isOwner={isOwner}
                 online={online}
                 fromCache={fromCache}
                 headerProps={headerProps}
@@ -4037,6 +4145,7 @@ export default function App() {
               <Schedule
                 state={state}
                 canEdit={canEdit}
+                isOwner={isOwner}
                 canSwap={isOwner && canEdit}
                 onSwapTurns={handleSwapTurns}
                 canAuction={isOwner && canEdit}
@@ -4135,6 +4244,7 @@ export default function App() {
                 lang={lang}
                 t={t}
                 showToast={showToast}
+                isOwner={isOwner}
               />
             }
           />

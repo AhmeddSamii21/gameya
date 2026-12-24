@@ -21,6 +21,44 @@ import {
 import { monthLabelForLang } from "./i18n";
 import { dueInfo } from "./due";
 import {
+  reliabilityForMember,
+  paymentStreak,
+  isAnomalyMember,
+} from "./forecast";
+
+// --- Stage 25 reliability / streak chips (owner-only at call sites) ---
+
+function reliabilityLabel(band, t) {
+  if (band === "good") return t.reliabilityGood;
+  if (band === "sometimes") return t.reliabilitySometimes;
+  return t.reliabilityRisk;
+}
+
+export function ReliabilityChip({ state, memberId, t }) {
+  const rel = reliabilityForMember(state, memberId);
+  const cls = rel.band === "good" ? "chip-paid" : rel.band === "sometimes" ? "chip-partial" : "chip-unpaid";
+  return (
+    <span className={`chip ${cls} reliability-chip`}>
+      {fill(t.reliabilityChip, { label: reliabilityLabel(rel.band, t), score: rel.score })}
+    </span>
+  );
+}
+
+export function StreakBadge({ state, memberId, lang, t }) {
+  const streak = paymentStreak(state, memberId);
+  if (streak < 3) return null;
+  return (
+    <span className="chip chip-paid reliability-chip">
+      {fill(t.streakBadge, { count: countWords(lang, t, streak, "month") })}
+    </span>
+  );
+}
+
+export function AnomalyChip({ state, memberId, t }) {
+  if (!isAnomalyMember(state, memberId)) return null;
+  return <span className="chip chip-partial reliability-chip">{t.anomalyNote}</span>;
+}
+import {
   isPushConfigured,
   isPushSubscribedLocally,
   subscribeToPushReminders,
@@ -813,7 +851,7 @@ export function PushRemindersCard({ ledgerId, memberId, lang, t, showToast }) {
 
 // --- Member Profile Page ---
 
-export function MemberProfile({ state, lang, t, showToast }) {
+export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
   const [params] = useSearchParams();
   const location = useLocation();
   const wanted = params.get("id");
@@ -864,6 +902,8 @@ export function MemberProfile({ state, lang, t, showToast }) {
     const idx = (((currentIndex - (month - m)) % 12) + 12) % 12;
     return ARABIC_MONTHS[idx];
   }
+
+  const reliability = reliabilityForMember(state, member.id);
 
   return (
     <div className="page page-view page-enter" key={location.pathname}>
@@ -923,6 +963,19 @@ export function MemberProfile({ state, lang, t, showToast }) {
           label={t.totalPaid}
           value={`${formatMoney(totalPaid)} ${t.currencyUnit}`}
         />
+        {isOwner && (
+          <>
+            <LeaderRow
+              label={t.reliabilityTitle}
+              value={fill(t.reliabilityChip, { label: reliabilityLabel(reliability.band, t), score: reliability.score })}
+            />
+            <p className="reliability-chip-row">
+              <ReliabilityChip state={state} memberId={member.id} t={t} />
+              <StreakBadge state={state} memberId={member.id} lang={lang} t={t} />
+              <AnomalyChip state={state} memberId={member.id} t={t} />
+            </p>
+          </>
+        )}
 
         <div className="slip-divider" aria-hidden="true">
           <span className="notch notch-start" />

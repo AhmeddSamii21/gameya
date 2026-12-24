@@ -492,6 +492,15 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .chip-paid { background: var(--paid-tint); color: var(--paid); }
 .chip-unpaid { background: var(--unpaid-tint); color: var(--unpaid); }
 .chip-partial { background: var(--offline-bg); color: var(--amber); }
+/* Stage 25 small reliability/streak chips and forecast sections (owner-only) */
+.reliability-chip { min-height: 0; padding: 4px 12px; font-size: 13px; line-height: 1.35; white-space: normal; }
+.reliability-chip-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 0; }
+.t-name .reliability-chip { margin-top: 6px; align-self: flex-start; }
+.t-name-stack { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.forecast-basis { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+.risk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; }
+.risk-row + .risk-row { border-top: 1px solid var(--line); }
+.risk-info { flex: 1 1 136px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
 .member-partial-chip { margin-top: 6px; align-self: flex-start; min-height: 0; padding: 4px 12px; font-size: 13px; }
 /* Partial badge in the Members table: the status column alone is far too
    narrow for "دفع جزئي · 1,500 ج", so the badge drops to its own full-width

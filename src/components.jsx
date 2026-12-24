@@ -72,11 +72,12 @@ export function CrownIcon() {
   );
 }
 
-// Stage 26 honour board: hidden while no month has been completed yet
-// (empty honours render nothing, so untouched ledgers look identical).
+// Stage 26 honour board: show the live leader once at least one month
+// is complete, regardless of whether past winners were stored in honours.
 export function HonourBoard({ state, lang, t, showScore = false }) {
   const honours = normalizeHonours(state?.honours);
-  if (!honours.length || !Array.isArray(state?.members)) return null;
+  if (!Array.isArray(state?.members)) return null;
+  if (!honours.length && !(state.currentMonth >= 2)) return null;
   const top = topMemberForMonth(state, state.currentMonth);
   const nameById = new Map(state.members.map((m) => [m.id, m.name]));
   return (

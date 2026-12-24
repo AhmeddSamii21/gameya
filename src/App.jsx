@@ -145,6 +145,14 @@ import {
   GuarantorChip,
 } from "./components";
 import { onForegroundPushMessage } from "./push";
+import {
+  formatDual,
+  formatDualForEntry,
+  egpSuffix,
+  unitForMode,
+  currencyConfigFor,
+  monthCollectedSuffix,
+} from "./currency";
 
 function rootLink(ledgerId = "family") {
   const base = window.location.origin + window.location.pathname;
@@ -398,7 +406,7 @@ function PayoutSplitSection({ state, isOwner = false, onSaveSplit, onMarkPartPai
       return;
     }
     if (clean.reduce((sum, p) => sum + p.amount, 0) !== total) {
-      setError(fill(t.payoutSplitSumError, { amount: formatMoney(total), currency: t.currencyUnit }));
+      setError(fill(t.payoutSplitSumError, { amount: formatMoney(total), currency: unitForMode(currencyConfigFor(state).mode, t) }));
       return;
     }
     setBusy(true);
@@ -417,13 +425,13 @@ function PayoutSplitSection({ state, isOwner = false, onSaveSplit, onMarkPartPai
   return (
     <section className="card payout-split-card" aria-label={t.payoutSplitTitle}>
       <h2 className="section-title">{t.payoutSplitTitle}</h2>
-      <p className="small-muted">{fill(t.payoutSplitReceiver, { name: receiver.name })} · {fill(t.payoutSplitTotal, {})}: {formatMoney(total)} {t.currencyUnit}</p>
+      <p className="small-muted">{fill(t.payoutSplitReceiver, { name: receiver.name })} · {fill(t.payoutSplitTotal, {})}: {formatDual(total, state, t)}</p>
       {existing && (
         <div className="auction-bids">
           {existing.parts.map((part, i) => (
             <div key={i} className="auction-bid-row payout-part-row">
               <span className="auction-bid-name">{fill(t.payoutSplitPart, { n: i + 1 })}</span>
-              <span className="small-muted">{formatMoney(part.amount)} {t.currencyUnit} · {part.dueDate}</span>
+              <span className="small-muted">{formatDual(part.amount, state, t)} · {part.dueDate}</span>
               <span className={part.paidAt ? "chip chip-paid" : "chip chip-unpaid"}>{part.paidAt ? t.payoutSplitPaid : t.payoutSplitUnpaid}</span>
               {isOwner && (
                 <button type="button" className="ghost-btn" disabled={busy} onClick={() => togglePartPaid(i, !part.paidAt)}>
@@ -455,7 +463,7 @@ function PayoutSplitSection({ state, isOwner = false, onSaveSplit, onMarkPartPai
           </div>
           {parts.map((part, i) => (
             <div key={i} className="settings-field">
-              <label htmlFor={`split-amount-${i}`}>{fill(t.payoutSplitPart, { n: i + 1 })} — {t.payoutSplitAmount}</label>
+              <label htmlFor={`split-amount-${i}`}>{fill(t.payoutSplitPart, { n: i + 1 })} — {t.payoutSplitAmountBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
               <input
                 id={`split-amount-${i}`}
                 className="settings-input"
@@ -521,8 +529,8 @@ function EmergencyFundCard({ state, isOwner = false, onAddEntry, t }) {
   return (
     <section className="card emergency-card" aria-label={t.emergencyTitle}>
       <h2 className="section-title">{t.emergencyTitle}</h2>
-      <LeaderRow label={t.emergencyBalance} value={`${formatMoney(fund.balance)} ${t.currencyUnit}`} />
-      <LeaderRow label={t.emergencyCollectedThisMonth} value={`${formatMoney(collected)} ${t.currencyUnit}`} />
+      <LeaderRow label={t.emergencyBalance} value={formatDual(fund.balance, state, t)} />
+      <LeaderRow label={t.emergencyCollectedThisMonth} value={formatDual(collected, state, t)} />
       {isOwner && (
         <form className="add-form" onSubmit={submit}>
           <div className="settings-field">
@@ -539,7 +547,7 @@ function EmergencyFundCard({ state, isOwner = false, onAddEntry, t }) {
             </select>
           </div>
           <div className="settings-field">
-            <label htmlFor="emergency-amount">{t.emergencyAmount}</label>
+            <label htmlFor="emergency-amount">{t.emergencyAmountBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
             <input id="emergency-amount" className="settings-input" type="number" min="1" inputMode="numeric" value={amount} disabled={busy} aria-invalid={Boolean(error)} onChange={(e) => { setAmount(e.target.value); setError(""); }} />
           </div>
           <div className="settings-field">
@@ -598,7 +606,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
   const auctionWinner = auctionWinnerMember(state);
   const receiver = auctionWinner || scheduledReceiver;
   const info = dueInfo(state, lang);
-  const amountLabel = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
+  const amountLabel = (value) => formatDual(value, state, t);
   const monthTotalDue = totalDueAmount(state, month);
   const lateFeeNow = applicableLateFee(state, month);
   const monthForecast = currentMonthForecast(state);
@@ -685,7 +693,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
                   <div className="claim-info">
                     <span className="claim-name">{name}</span>
                     <span className="small-muted">
-                      {fill(t.claimPendingLine, { name, amount: formatMoney(claim.amount), currency: t.currencyUnit, month: claim.month })}
+                      {fill(t.claimPendingLine, { name, amount: formatMoney(claim.amount), currency: unitForMode(currencyConfigFor(state).mode, t), month: claim.month })}{egpSuffix(claim.amount, currencyConfigFor(state), t)}
                     </span>
                   </div>
                   <div className="claim-actions">
@@ -800,6 +808,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
                       : 0
                   }
                   lateFee={lateFeeNow}
+                  state={state}
                   guarantorNode={canEdit ? <GuarantorChip state={state} member={member} lang={lang} t={t} /> : null}
                   t={t}
                 />
@@ -885,7 +894,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
           t={t}
         >
           <div className="settings-field" style={{ marginBottom: 0 }}>
-            <label htmlFor="claim-approve-amount">{t.claimAmountLabel}</label>
+            <label htmlFor="claim-approve-amount">{t.claimAmountBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
             <input
               id="claim-approve-amount"
               className="settings-input"
@@ -1036,14 +1045,14 @@ function Members({ state, canEdit, isOwner = false, headerProps, onAdd, onShareM
                 <span className="t-role">{role}</span>
                 {partial ? (
                   <span className="chip chip-partial status-partial">
-                    {t.partialPaid} · {formatMoney(partialRemaining)} {t.currencyUnit}
+                    {t.partialPaid} · {formatDual(partialRemaining, state, t)}
                   </span>
                 ) : (
                   <span className={paid ? "status-paid" : "status-unpaid"}>
                     {paid ? t.statusPaid : t.statusPending}
                     {!paid && lateFeeNow > 0 && (
                       <span className="chip chip-partial member-latefee-chip">
-                        {" "}{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: t.currencyUnit })}
+                        {" "}{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(lateFeeNow, currencyConfigFor(state), t)}
                       </span>
                     )}
                   </span>
@@ -1268,7 +1277,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                 <span className="chip chip-partial schedule-auction-chip"> {t.auctionChanged}: {auctionWinner.name}</span>
               )}
               {index + 1 === state.currentMonth && (auctionWinner || memberShare(member) === 0.5) && (
-                <span className="small-muted schedule-payout"> · {formatMoney(payoutAmount(state))} {t.currencyUnit}</span>
+                <span className="small-muted schedule-payout"> · {formatDual(payoutAmount(state), state, t)}</span>
               )}
             </span>
             {canSwap && (
@@ -1311,7 +1320,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                     </span>
                   </div>
                   <span className="member-amount">
-                    {t.expectedCollected}: {formatMoney(row.expectedAmount)} {t.currencyUnit}
+                    {t.expectedCollected}: {formatDual(row.expectedAmount, state, t)}
                   </span>
                 </div>
               ))}
@@ -1326,7 +1335,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
           <h2 className="section-title">{t.auctionTitle}</h2>
           {auctionWinner ? (
             <p className="small-muted">
-              {fill(t.auctionWinner, { name: auctionWinner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(auctionDiscount(state)), currency: t.currencyUnit })} · {t.auctionPayoutAfterDiscount}: {formatMoney(payoutAmount(state))} {t.currencyUnit}
+              {fill(t.auctionWinner, { name: auctionWinner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(auctionDiscount(state)), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(auctionDiscount(state), currencyConfigFor(state), t)} · {t.auctionPayoutAfterDiscount}: {formatDual(payoutAmount(state), state, t)}
             </p>
           ) : null}
           {sortedBids.length === 0 ? (
@@ -1338,7 +1347,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                 return (
                   <div key={`${bid.memberId}-${bid.at}-${i}`} className="auction-bid-row">
                     <span className="auction-bid-name">{bidder ? bidder.name : bid.memberId}</span>
-                    <span className="small-muted">{formatMoney(bid.amount)} {t.currencyUnit}</span>
+                    <span className="small-muted">{formatDual(bid.amount, state, t)}</span>
                     {canAuction && (
                       <button type="button" className="ghost-btn auction-approve-btn" disabled={auctionBusy} onClick={() => approveWinner(bid.memberId)}>
                         {t.auctionApproveWinner}
@@ -1361,7 +1370,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                   </select>
                 </div>
                 <div className="settings-field">
-                  <label htmlFor="auction-bid-amount">{t.auctionBidAmount}</label>
+                  <label htmlFor="auction-bid-amount">{t.auctionBidAmountBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
                   <input id="auction-bid-amount" className="settings-input" type="number" min="1" inputMode="numeric" value={bidAmount} disabled={auctionBusy} onChange={(e) => setBidAmount(e.target.value)} />
                 </div>
                 <button type="submit" className="primary-btn" disabled={auctionBusy}>{t.auctionAddBid}</button>
@@ -1472,8 +1481,8 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                       paid: paidCount,
                       total: state.members.length,
                       amount: formatMoney(collected),
-                      currency: t.currencyUnit,
-                    })}
+                      currency: unitForMode(currencyConfigFor(state).mode, t),
+                    })}{monthCollectedSuffix(state, month, t)}
                   </span>
                 </button>
                 {open && (
@@ -1494,7 +1503,7 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
                         const statusText = paid
                           ? t.statusPaid
                           : partial
-                            ? `${t.partialPaid} · ${formatMoney(partialRemaining)} ${t.currencyUnit}`
+                            ? `${t.partialPaid} · ${formatDual(partialRemaining, state, t)}`
                             : t.statusPending;
                         return (
                           <div key={member.id} className="history-row">
@@ -1671,20 +1680,20 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
 
         <LeaderRow
           label={t.youWillReceive}
-          value={`${formatMoney(receiveAmount)} ${t.currencyUnit}`}
+          value={formatDual(receiveAmount, state, t)}
         />
         {slipWinner && (
           <>
             <LeaderRow label={t.auctionWinner.replace(/:.*/, "")} value={slipWinner.name} />
             {slipWinner.id === member.id && (
-              <LeaderRow label={t.auctionDiscount.replace(/\{amount\}.*/, "").trim()} value={`${formatMoney(auctionDiscount(state))} ${t.currencyUnit}`} />
+              <LeaderRow label={t.auctionDiscount.replace(/\{amount\}.*/, "").trim()} value={formatDual(auctionDiscount(state), state, t)} />
             )}
           </>
         )}
         {emergencyFund(state).enabled && (
           <LeaderRow
             label={t.emergencyBalance}
-            value={`${formatMoney(emergencyFund(state).balance)} ${t.currencyUnit}`}
+            value={formatDual(emergencyFund(state).balance, state, t)}
           />
         )}
         {myTurn === month && payoutSplitFor(state, month, member.id) && (
@@ -1693,7 +1702,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
               <LeaderRow
                 key={i}
                 label={`${fill(t.payoutSplitPart, { n: i + 1 })} · ${part.dueDate}`}
-                value={`${formatMoney(part.amount)} ${t.currencyUnit} · ${part.paidAt ? t.payoutSplitPaid : t.payoutSplitUnpaid}`}
+                value={`${formatDual(part.amount, state, t)} · ${part.paidAt ? t.payoutSplitPaid : t.payoutSplitUnpaid}`}
               />
             ))}
           </>
@@ -1702,11 +1711,11 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           <>
             <LeaderRow
               label={t.collected}
-              value={`${formatMoney(paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={formatDualForEntry(paidAmtThisMonth, state.payments?.[month]?.[member.id], state, t)}
             />
             <LeaderRow
               label={t.remaining}
-              value={`${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={formatDual(memberDueAmount(state, member, month) - paidAmtThisMonth, state, t)}
             />
           </>
         )}
@@ -1720,8 +1729,8 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           <p className="slip-pay-text">
             {fill(t.thisMonthInstalment, {
               amount: formatMoney(memberDueAmount(state, member, month)),
-              currency: t.currencyUnit,
-            })}
+              currency: unitForMode(currencyConfigFor(state).mode, t),
+            })}{egpSuffix(memberDueAmount(state, member, month), currencyConfigFor(state), t)}
           </p>
           {paidThisMonth ? (
             <>
@@ -1730,14 +1739,14 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
             </>
           ) : partialThisMonth ? (
             <span className="chip chip-partial">
-              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: t.currencyUnit })}
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(memberDueAmount(state, member, month) - paidAmtThisMonth, currencyConfigFor(state), t)}
             </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
         </div>
         {!paidThisMonth && applicableLateFee(state, month) > 0 && (
-          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: t.currencyUnit })}</span></p>
+          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(applicableLateFee(state, month), currencyConfigFor(state), t)}</span></p>
         )}
         {!paidThisMonth && info && (
           <p className={`small-muted note-${info.tone}`} style={{ marginTop: 8 }}>
@@ -1783,7 +1792,7 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
           t={t}
         >
           <div className="settings-field">
-            <label htmlFor="member-claim-amount">{t.claimAmountLabel}</label>
+            <label htmlFor="member-claim-amount">{t.claimAmountBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
             <input
               id="member-claim-amount"
               className="settings-input"
@@ -1959,11 +1968,11 @@ function PaymentModal({ member, state, onClose, onConfirm, onClear, t }) {
           <p className="field-error" id="payment-amount-error">{error}</p>
         )}
         <p className="small-muted" style={{ margin: 0 }}>
-          {fill(t.remainingAmountText, { amount: formatMoney(remaining), currency: t.currencyUnit })}
+          {fill(t.remainingAmountText, { amount: formatMoney(remaining), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(remaining, currencyConfigFor(state), t)}
         </p>
         {lateFeeNow > 0 && (
           <p className="small-muted" style={{ margin: 0 }}>
-            <span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: t.currencyUnit })}</span>
+            <span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(lateFeeNow), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(lateFeeNow, currencyConfigFor(state), t)}</span>
           </p>
         )}
         {isPartial && onClear && (
@@ -2048,6 +2057,10 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
   const [dueDate, setDueDate] = useState(
     typeof state.dueDate === "string" ? state.dueDate : "",
   );
+  const initialCurrency = currencyConfigFor(state);
+  const [currencyMode, setCurrencyMode] = useState(initialCurrency.mode);
+  const [currencyRate, setCurrencyRate] = useState(initialCurrency.rate === null ? "" : String(initialCurrency.rate));
+  const [currencyRateDate, setCurrencyRateDate] = useState(initialCurrency.rateUpdatedAt || "");
   const [lateEnabled, setLateEnabled] = useState(state.lateFee?.enabled === true);
   const [lateAmount, setLateAmount] = useState(String(state.lateFee?.amount ?? 0));
   const [lateGrace, setLateGrace] = useState(String(state.lateFee?.graceDays ?? 0));
@@ -2069,6 +2082,9 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
     state.lateFee?.amount ?? "",
     state.lateFee?.graceDays ?? "",
     state.autoAdvance ? "1" : "0",
+    state.currencyMode || "EGP",
+    state.currencyRate ?? "",
+    state.currencyRateUpdatedAt || "",
   ].join("|");
   const [prevSnapshot, setPrevSnapshot] = useState(ledgerSnapshot);
   if (ledgerSnapshot !== prevSnapshot) {
@@ -2094,6 +2110,10 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
       setLateAmount(String(state.lateFee?.amount ?? 0));
       setLateGrace(String(state.lateFee?.graceDays ?? 0));
       setAutoAdvanceOn(state.autoAdvance === true);
+      const syncedCurrency = currencyConfigFor(state);
+      setCurrencyMode(syncedCurrency.mode);
+      setCurrencyRate(syncedCurrency.rate === null ? "" : String(syncedCurrency.rate));
+      setCurrencyRateDate(syncedCurrency.rateUpdatedAt || "");
     }
   }
 
@@ -2153,6 +2173,22 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
     if (lateGrace.trim() === "" || !Number.isInteger(lateGraceValue) || lateGraceValue < 0 || lateGraceValue > 365) {
       nextErrors.lateGrace = t.errAmount;
     }
+    // Stage 27: owner-only currency + manual rate (never fetched).
+    let currencyRateValue = null;
+    let currencyRateDateValue = null;
+    if (isOwner && currencyMode !== "EGP") {
+      currencyRateValue = Number(currencyRate);
+      currencyRateDateValue = currencyRateDate;
+      let validRateDate = false;
+      if (typeof currencyRateDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(currencyRateDate)) {
+        const [y, m, d] = currencyRateDate.split("-").map(Number);
+        const parsed = new Date(y, m - 1, d);
+        validRateDate = parsed.getFullYear() === y && parsed.getMonth() === m - 1 && parsed.getDate() === d;
+      }
+      if (currencyRate.trim() === "" || !Number.isFinite(currencyRateValue) || currencyRateValue <= 0 || !validRateDate) {
+        nextErrors.currencyRate = t.errCurrencyRate;
+      }
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -2167,6 +2203,13 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
       dueDate: dueMode === "date" ? dueDateValue : null,
       lateFee: { enabled: lateEnabled, amount: lateAmountValue, graceDays: lateGraceValue },
       autoAdvance: autoAdvanceOn,
+      ...(isOwner
+        ? {
+            currencyMode,
+            currencyRate: currencyMode === "EGP" ? null : currencyRateValue,
+            currencyRateUpdatedAt: currencyMode === "EGP" ? null : currencyRateDateValue,
+          }
+        : {}),
     });
     setSaving(false);
     if (ok) setDirty(false);
@@ -2195,7 +2238,7 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-amount">{t.monthlyAmountLabel}</label>
+        <label htmlFor="settings-amount">{t.monthlyAmountBaseLabel} ({unitForMode(currencyMode, t)})</label>
         <input
           id="settings-amount"
           className="settings-input"
@@ -2215,6 +2258,64 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
           <p className="field-error" id="settings-amount-error">{errors.amount}</p>
         )}
       </div>
+
+      <div className="settings-field">
+        <label htmlFor="settings-currency-mode">{t.currencyModeLabel}</label>
+        <select
+          id="settings-currency-mode"
+          className="settings-input"
+          disabled={!canEdit || !isOwner}
+          value={currencyMode}
+          aria-invalid={Boolean(errors.currencyRate)}
+          aria-describedby={errors.currencyRate ? "settings-currency-rate-error" : undefined}
+          onChange={(e) => { markDirty(); setCurrencyMode(e.target.value); }}
+        >
+          <option value="EGP">{t.currencyModeEgp}</option>
+          <option value="USD">{t.currencyModeUsd}</option>
+          <option value="GOLD_GRAM">{t.currencyModeGold}</option>
+        </select>
+      </div>
+
+      {currencyMode !== "EGP" && (
+        <>
+          <div className="settings-field">
+            <label htmlFor="settings-currency-rate">{t.currencyRateLabel}</label>
+            <input
+              id="settings-currency-rate"
+              className="settings-input"
+              disabled={!canEdit || !isOwner}
+              type="number"
+              min="0"
+              step="any"
+              inputMode="decimal"
+              value={currencyRate}
+              aria-invalid={Boolean(errors.currencyRate)}
+              aria-describedby={errors.currencyRate ? "settings-currency-rate-error" : "settings-currency-rate-hint"}
+              onChange={(e) => { markDirty(); setCurrencyRate(e.target.value); }}
+            />
+            <p className="small-muted" id="settings-currency-rate-hint">{t.currencyRateHint}</p>
+          </div>
+          <div className="settings-field">
+            <label htmlFor="settings-currency-rate-date">{t.currencyRateUpdatedAtLabel}</label>
+            <input
+              id="settings-currency-rate-date"
+              className="settings-input"
+              disabled={!canEdit || !isOwner}
+              type="date"
+              value={currencyRateDate}
+              aria-invalid={Boolean(errors.currencyRate)}
+              aria-describedby={errors.currencyRate ? "settings-currency-rate-error" : undefined}
+              onChange={(e) => { markDirty(); setCurrencyRateDate(e.target.value); }}
+            />
+            {errors.currencyRate && <p className="field-error" id="settings-currency-rate-error">{errors.currencyRate}</p>}
+            {Number.isFinite(Number(amount)) && Number(amount) > 0 && Number(currencyRate) > 0 && currencyRateDate && (
+              <p className="small-muted">
+                {formatDual(Number(amount), { currencyMode, currencyRate: Number(currencyRate), currencyRateUpdatedAt: currencyRateDate }, t)}
+              </p>
+            )}
+          </div>
+        </>
+      )}
 
       <div className="settings-field">
         <label htmlFor="settings-month-num">{t.currentMonthNumberLabel}</label>
@@ -2346,7 +2447,7 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
       </div>
 
       <div className="settings-field">
-        <label htmlFor="settings-late-amount">{t.lateFeeAmount}</label>
+        <label htmlFor="settings-late-amount">{t.lateFeeAmountBase} ({unitForMode(currencyMode, t)})</label>
         <input
           id="settings-late-amount"
           className="settings-input"
@@ -3008,7 +3109,7 @@ function EmergencySettingsSection({ state, onSave, lang, t }) {
           </label>
         </div>
         <div className="settings-field">
-          <label htmlFor="emergency-per-member">{t.emergencyMonthlyLabel}</label>
+          <label htmlFor="emergency-per-member">{t.emergencyMonthlyBase} ({unitForMode(currencyConfigFor(state).mode, t)})</label>
           <input
             id="emergency-per-member"
             className="settings-input"
@@ -3022,8 +3123,8 @@ function EmergencySettingsSection({ state, onSave, lang, t }) {
           />
           {error && <p className="field-error">{error}</p>}
         </div>
-        <LeaderRow label={t.emergencyBalance} value={`${formatMoney(fund.balance)} ${t.currencyUnit}`} />
-        <LeaderRow label={t.emergencyCollectedThisMonth} value={`${formatMoney(emergencyCollectedThisMonth(state))} ${t.currencyUnit}`} />
+        <LeaderRow label={t.emergencyBalance} value={formatDual(fund.balance, state, t)} />
+        <LeaderRow label={t.emergencyCollectedThisMonth} value={formatDual(emergencyCollectedThisMonth(state), state, t)} />
         <button type="submit" className="primary-btn" disabled={busy}>{t.saveData}</button>
       </form>
       {fund.entries.length > 0 && (
@@ -3031,7 +3132,7 @@ function EmergencySettingsSection({ state, onSave, lang, t }) {
           {[...fund.entries].reverse().slice(0, 10).map((entry) => (
             <div key={entry.id} className="audit-log-row">
               <span className="audit-log-text">
-                {entry.type === "in" ? t.emergencyTypeIn : t.emergencyTypeOut} · {nameById.get(entry.memberId) || entry.memberId} · {formatMoney(entry.amount)} {t.currencyUnit}{entry.note ? ` · ${entry.note}` : ""}
+                {entry.type === "in" ? t.emergencyTypeIn : t.emergencyTypeOut} · {nameById.get(entry.memberId) || entry.memberId} · {formatDual(entry.amount, state, t)}{entry.note ? ` · ${entry.note}` : ""}
               </span>
               <span className="audit-log-date">{new Date(entry.at).toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn")}</span>
             </div>
@@ -3541,14 +3642,14 @@ function Settings({
               const statusText = paid
                 ? t.statusPaid
                 : partial
-                  ? `${t.partialPaid} · ${formatMoney(partialRemaining)} ${t.currencyUnit}`
+                  ? `${t.partialPaid} · ${formatDual(partialRemaining, state, t)}`
                   : t.statusPending;
               return (
                 <div key={member.id} className="paid-setting-row">
                   <span className="paid-setting-name">{member.name}</span>
                   {partial && (
                     <span className="chip chip-partial status-partial">
-                      {t.partialPaid} · {formatMoney(partialRemaining)} {t.currencyUnit}
+                      {t.partialPaid} · {formatDual(partialRemaining, state, t)}
                     </span>
                   )}
                   {canEdit ? (

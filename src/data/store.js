@@ -178,6 +178,9 @@ function seedState() {
     emergency: { enabled: false, monthlyPerMember: 0, balance: 0, entries: [] },
     honours: [],
     payoutSplits: [],
+    currencyMode: "EGP",
+    currencyRate: null,
+    currencyRateUpdatedAt: null,
   };
 }
 
@@ -272,6 +275,59 @@ export function paidAmount(value, capAmount) {
     return limit > 0 ? Math.min(amount, limit) : amount;
   }
   return 0;
+}
+
+// --- Stage 27: ledger currency mode (EGP default / USD / GOLD_GRAM) --------
+// monthlyAmount and every stored amount stay in the ledger's BASE unit
+// (جنيه / دولار / جرام دهب). currencyRate + currencyRateUpdatedAt are
+// entered manually by the owner (EGP per base unit) — never fetched.
+// EGP ledgers store no rate and render exactly as before.
+export const CURRENCY_MODES = ["EGP", "USD", "GOLD_GRAM"];
+
+export function normalizeCurrencyMode(value) {
+  return value === "USD" || value === "GOLD_GRAM" ? value : "EGP";
+}
+
+function validRateDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [y, m, d] = value.split("-").map(Number);
+  const parsed = new Date(y, m - 1, d);
+  return parsed.getFullYear() === y && parsed.getMonth() === m - 1 && parsed.getDate() === d
+    ? value
+    : null;
+}
+
+export function normalizeCurrencyConfig(source) {
+  const mode = normalizeCurrencyMode(source?.currencyMode);
+  if (mode === "EGP") return { mode, rate: null, rateUpdatedAt: null };
+  // Accepts both the ledger fields (currencyRate/…) and payment-entry
+  // snapshots (rate/rateUpdatedAt).
+  const rate = Number(source?.currencyRate ?? source?.rate);
+  return {
+    mode,
+    rate: Number.isFinite(rate) && rate > 0 ? rate : null,
+    rateUpdatedAt: validRateDate(source?.currencyRateUpdatedAt ?? source?.rateUpdatedAt),
+  };
+}
+
+// Rate snapshot stamped onto a payment entry at recording time, so a
+// later rate change never rewrites recorded history. EGP: no fields.
+export function currencySnapshot(state) {
+  const cfg = normalizeCurrencyConfig(state);
+  if (cfg.mode === "EGP" || cfg.rate === null) return {};
+  return {
+    currencyMode: cfg.mode,
+    rate: cfg.rate,
+    rateUpdatedAt: cfg.rateUpdatedAt,
+  };
+}
+
+// Snapshot config stored on a payment entry (or a pay log row), or null
+// when the entry predates snapshots / is EGP.
+export function entryCurrencyConfig(entry) {
+  if (!entry || typeof entry !== "object") return null;
+  const cfg = normalizeCurrencyConfig(entry);
+  return cfg.mode === "EGP" ? null : cfg;
 }
 
 // --- Stage 24: half shares, late fees, auction ---------------------------
@@ -409,15 +465,20 @@ export function payoutAmount(state, memberOrId, applyAuctionDiscount = false) {
 }
 
 // Entry to store for a given accumulated total: legacy true when the fee
-// is zero (old ledgers unchanged), {amount, lateFee} when full with fee.
+// is zero and the ledger is EGP (old ledgers unchanged), {amount, lateFee}
+// when full with fee. Foreign-currency ledgers always store an object so
+// the rate snapshot has somewhere to live.
 function entryForTotal(state, member, month, total) {
   const base = memberBaseDue(state, member);
   const fee = applicableLateFee(state, month);
   const due = base + fee;
+  const snapshot = currencySnapshot(state);
+  const hasSnapshot = Object.keys(snapshot).length > 0;
   if (total >= due && due > 0) {
-    return fee > 0 ? { amount: due, lateFee: fee } : true;
+    if (fee > 0) return { amount: due, lateFee: fee, ...snapshot };
+    return hasSnapshot ? { amount: due, ...snapshot } : true;
   }
-  return { amount: total };
+  return { amount: total, ...snapshot };
 }
 
 export function memberPaidAmount(state, memberId, month = state.currentMonth) {
@@ -587,7 +648,7 @@ export async function markPaid(memberId, ledgerId = DEFAULT_LEDGER_ID) {
     return {
       members: state.members,
       payments: state.payments,
-      log: withLog(state, logEntry("pay", { memberId, month, amount: memberDueAmount(state, member, month) })),
+      log: withLog(state, logEntry("pay", { memberId, month, amount: memberDueAmount(state, member, month), ...currencySnapshot(state) })),
     };
   }, ledgerId);
 }
@@ -622,7 +683,7 @@ export async function recordPayment(memberId, enteredAmount, ledgerId = DEFAULT_
       payments: state.payments,
       log: withLog(
         state,
-        logEntry(full ? "pay" : "partial", { memberId, month, amount: added }),
+        logEntry(full ? "pay" : "partial", { memberId, month, amount: added, ...currencySnapshot(state) }),
       ),
     };
   }, ledgerId);
@@ -667,6 +728,9 @@ export async function updateSettings({
   dueDate,
   lateFee,
   autoAdvance,
+  currencyMode,
+  currencyRate,
+  currencyRateUpdatedAt,
 }, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
@@ -714,6 +778,27 @@ export async function updateSettings({
   if (!ARABIC_MONTHS.includes(currentMonthLabel)) {
     throw new Error("اسم الشهر غير صالح");
   }
+  // Stage 27: currency fields are preserved unless explicitly passed.
+  // Foreign modes need a manually entered rate + date (never fetched).
+  const currencyTouched =
+    currencyMode !== undefined || currencyRate !== undefined || currencyRateUpdatedAt !== undefined;
+  let cleanCurrency = null;
+  if (currencyTouched) {
+    const mode = normalizeCurrencyMode(currencyMode);
+    if (currencyMode !== undefined && !CURRENCY_MODES.includes(currencyMode)) {
+      throw new Error("عملة الدفتر غير صالحة");
+    }
+    if (mode === "EGP") {
+      cleanCurrency = { mode, rate: null, rateUpdatedAt: null };
+    } else {
+      const rate = Number(currencyRate);
+      const rateDate = validRateDate(currencyRateUpdatedAt);
+      if (!Number.isFinite(rate) || rate <= 0 || !rateDate) {
+        throw new Error("اكتب سعر الصرف وتاريخه");
+      }
+      cleanCurrency = { mode, rate, rateUpdatedAt: rateDate };
+    }
+  }
   await mutateLedger((state) => {
     if (
       !Number.isInteger(month) ||
@@ -721,6 +806,27 @@ export async function updateSettings({
       month > state.members.length
     ) {
       throw new Error("رقم الشهر غير صالح");
+    }
+    const nextCurrency = cleanCurrency || normalizeCurrencyConfig(state);
+    const prevCurrency = normalizeCurrencyConfig(state);
+    const currencyChanged =
+      nextCurrency.mode !== prevCurrency.mode ||
+      nextCurrency.rate !== prevCurrency.rate ||
+      nextCurrency.rateUpdatedAt !== prevCurrency.rateUpdatedAt;
+    let nextLog = withLog(state, logEntry("settings", { month }));
+    if (currencyChanged) {
+      const currencyLog = validLogEntries(nextLog);
+      currencyLog.push(
+        logEntry("currency-rate", {
+          month,
+          currencyMode: nextCurrency.mode,
+          rate: nextCurrency.rate,
+          rateUpdatedAt: nextCurrency.rateUpdatedAt,
+          previousMode: prevCurrency.mode,
+          previousRate: prevCurrency.rate,
+        }),
+      );
+      nextLog = currencyLog.slice(-200);
     }
     return {
       name: cleanName,
@@ -733,7 +839,11 @@ export async function updateSettings({
       // Stage 24: preserved unless the caller explicitly passes them.
       lateFee: lateFee === undefined ? normalizeLateFee(state.lateFee) : normalizeLateFee(lateFee),
       autoAdvance: autoAdvance === undefined ? state.autoAdvance === true : autoAdvance === true,
-      log: withLog(state, logEntry("settings", { month })),
+      // Stage 27: preserved unless passed; a rate/mode change is audited.
+      currencyMode: nextCurrency.mode,
+      currencyRate: nextCurrency.rate,
+      currencyRateUpdatedAt: nextCurrency.rateUpdatedAt,
+      log: nextLog,
     };
   }, ledgerId);
 }
@@ -853,7 +963,7 @@ export async function setPaid(id, paid, ledgerId = DEFAULT_LEDGER_ID) {
         logEntry(paid ? "pay" : "undo", {
           memberId: id,
           month,
-          ...(paid ? { amount: memberDueAmount(state, member, month) } : {}),
+          ...(paid ? { amount: memberDueAmount(state, member, month), ...currencySnapshot(state) } : {}),
         }),
       ),
     };
@@ -876,7 +986,7 @@ export async function setPaidForMonth(month, memberId, paid, ledgerId = DEFAULT_
     if (!state.payments) state.payments = {};
     if (!state.payments[month]) state.payments[month] = {};
     if (paid) {
-      state.payments[month][memberId] = true;
+      state.payments[month][memberId] = entryForTotal(state, member, month, memberDueAmount(state, member, month));
     } else {
       delete state.payments[month][memberId];
     }
@@ -887,7 +997,7 @@ export async function setPaidForMonth(month, memberId, paid, ledgerId = DEFAULT_
         logEntry(paid ? "pay" : "undo", {
           memberId,
           month,
-          ...(paid ? { amount: memberDueAmount(state, member, month) } : {}),
+          ...(paid ? { amount: memberDueAmount(state, member, month), ...currencySnapshot(state) } : {}),
         }),
       ),
     };
@@ -1006,6 +1116,9 @@ export function exportBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
       emergency: normalizeEmergency(state.emergency),
       honours: normalizeHonours(state.honours),
       payoutSplits: normalizePayoutSplits(state.payoutSplits),
+      currencyMode: normalizeCurrencyConfig(state).mode,
+      currencyRate: normalizeCurrencyConfig(state).rate,
+      currencyRateUpdatedAt: normalizeCurrencyConfig(state).rateUpdatedAt,
     },
   };
 }
@@ -1061,6 +1174,13 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
   // else (or a missing log) becomes []. The restore itself is then logged.
   const restoredLog = validLogEntries(ledgerData.log);
   restoredLog.push(logEntry("restore", { month: ledgerData.currentMonth }));
+  // Stage 27: a foreign-mode backup rests only with a usable rate+date;
+  // anything else falls back to plain EGP (old backups stay valid).
+  const restoredCurrencyRaw = normalizeCurrencyConfig(ledgerData);
+  const restoredCurrency =
+    restoredCurrencyRaw.mode !== "EGP" && (!restoredCurrencyRaw.rate || !restoredCurrencyRaw.rateUpdatedAt)
+      ? { mode: "EGP", rate: null, rateUpdatedAt: null }
+      : restoredCurrencyRaw;
 
   await mutateLedger((_state) => {
     return {
@@ -1083,6 +1203,9 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
       emergency: normalizeEmergency(ledgerData.emergency),
       honours: normalizeHonours(ledgerData.honours).filter((h) => members.some((m) => m.id === h.memberId)),
       payoutSplits: normalizePayoutSplits(ledgerData.payoutSplits).filter((s) => members.some((m) => m.id === s.memberId)),
+      currencyMode: restoredCurrency.mode,
+      currencyRate: restoredCurrency.rate,
+      currencyRateUpdatedAt: restoredCurrency.rateUpdatedAt,
     };
   }, ledgerId, { allowCreate: true });
 
@@ -1241,6 +1364,9 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     emergency: { enabled: false, monthlyPerMember: 0, balance: 0, entries: [] },
     honours: [],
     payoutSplits: [],
+    currencyMode: "EGP",
+    currencyRate: null,
+    currencyRateUpdatedAt: null,
     ownerUid: owner.uid,
     ownerEmail: owner.email || "",
     createdAt: Date.now(),
@@ -1641,7 +1767,7 @@ export async function approvePaymentClaim(claim, approvedAmount) {
     const added = Math.max(0, Math.min(entered, due - already));
     const total = already + added;
     const full = due > 0 && total >= due;
-    state.payments[month][memberId] = full ? entryForTotal(state, member, month, total) : { amount: total };
+    state.payments[month][memberId] = entryForTotal(state, member, month, total);
     if (full) {
       delete member.statusNote;
       delete member.statusTone;
@@ -1649,7 +1775,7 @@ export async function approvePaymentClaim(claim, approvedAmount) {
     tx.update(ledgerRef, {
       members: state.members,
       payments: state.payments,
-      log: withLog(state, logEntry("claim-approve", { memberId, month, amount: added })),
+      log: withLog(state, logEntry("claim-approve", { memberId, month, amount: added, ...currencySnapshot(state) })),
       lastUpdated: Date.now(),
     });
     tx.update(claimRef, { status: "approved", approvedAmount: added, reviewedAt: Date.now() });

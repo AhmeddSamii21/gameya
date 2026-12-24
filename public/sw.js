@@ -2,7 +2,7 @@
 // Cache-first for same-origin static assets, network-first for navigations
 // with fallback to the cached index page. Firebase requests are never cached.
 
-const CACHE_NAME = "gameya-v24";
+const CACHE_NAME = "gameya-v25";
 
 const SCOPE_URL = new URL("./", self.location.href);
 const INDEX_URL = new URL("index.html", SCOPE_URL).href;

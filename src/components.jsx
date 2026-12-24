@@ -23,6 +23,18 @@ import {
   normalizeLedgerId,
 } from "./data/store";
 import { monthLabelForLang } from "./i18n";
+import {
+  formatDual,
+  formatDualForEntry,
+  egpSuffix,
+  egpSuffixForEntry,
+  unitForMode,
+  longUnitForMode,
+  currencyConfigFor,
+  monthCollectedLabel,
+  memberTotalPaidLabel,
+  paymentEgpAmount,
+} from "./currency";
 import { dueInfo } from "./due";
 import {
   reliabilityForMember,
@@ -122,7 +134,8 @@ export function GuarantorChip({ state, member, lang, t }) {
     member: member.name,
     month: state.currentMonth,
     amount: formatMoney(memberDueAmount(state, member, state.currentMonth)),
-    currency: t.currencyUnit,
+    currency: longUnitForMode(currencyConfigFor(state).mode, t),
+    egpPart: egpSuffix(memberDueAmount(state, member, state.currentMonth), currencyConfigFor(state), t),
   });
   return (
     <span className="guarantor-chip-row">
@@ -275,7 +288,7 @@ export function Header({
           <p className="app-sub">
             {fill(t.headerSub, {
               amount: state.monthlyAmount.toLocaleString("en-US"),
-              currency: t.currencyUnit,
+              currency: unitForMode(currencyConfigFor(state).mode, t),
               members: countWords(lang, t, state.members.length, "member"),
             })}
           </p>
@@ -389,7 +402,7 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, lateFee = 0, guarantorNode = null, t }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, lateFee = 0, guarantorNode = null, state = null, t }) {
   const note = info?.text ?? t.notPaidYet;
   const tone = info?.tone ?? "muted";
   // Direct chat when the member has a phone; otherwise the picker behavior.
@@ -405,12 +418,12 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
         <span className={`member-note note-${tone}`}>{note}</span>
         {partialRemaining > 0 && (
           <span className="chip chip-partial member-partial-chip">
-            {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(partialRemaining), currency: t.currencyUnit })}
+            {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(partialRemaining), currency: state ? unitForMode(currencyConfigFor(state).mode, t) : t.currencyUnit })}{state ? egpSuffix(partialRemaining, currencyConfigFor(state), t) : ""}
           </span>
         )}
         {lateFee > 0 && (
           <span className="chip chip-partial member-latefee-chip">
-            {fill(t.lateFeeChip, { amount: formatMoney(lateFee), currency: t.currencyUnit })}
+            {fill(t.lateFeeChip, { amount: formatMoney(lateFee), currency: state ? unitForMode(currencyConfigFor(state).mode, t) : t.currencyUnit })}{state ? egpSuffix(lateFee, currencyConfigFor(state), t) : ""}
           </span>
         )}
         {guarantorNode}
@@ -561,22 +574,49 @@ export function BackupSection({ state, canEdit, isOwner = false, ledgerId, t, sh
     if (!state) return;
     const n = state.members.length;
     const esc = (v) => `"${String(v).replace(/"/g, '""')}"`;
-    const header = [esc("العضو"), ...Array.from({ length: n }, (_, i) => esc(`شهر ${i + 1}`)), esc("الإجمالي")];
-    const lines = [header.join(",")];
+    const cfg = currencyConfigFor(state);
+    const foreign = cfg.mode !== "EGP";
+    // Foreign ledgers only: base columns stay first (unchanged numbers),
+    // EGP-equivalent columns (snapshot-aware) follow, plus a rate line.
+    const header = [
+      esc("العضو"),
+      ...Array.from({ length: n }, (_, i) => esc(`شهر ${i + 1}`)),
+      esc("الإجمالي"),
+      ...(foreign
+        ? [...Array.from({ length: n }, (_, i) => esc(`شهر ${i + 1} (جنيه)`)), esc("الإجمالي (جنيه)")]
+        : []),
+    ];
+    const lines = [];
+    if (foreign) {
+      lines.push(
+        [esc("عملة الدفتر"), esc(cfg.mode), esc("سعر الصرف (جنيه لكل وحدة)"), cfg.rate ?? "", esc("تاريخ السعر"), esc(cfg.rateUpdatedAt || "")].join(","),
+      );
+    }
+    lines.push(header.join(","));
     const colSums = Array(n).fill(0);
+    const colEgpSums = Array(n).fill(0);
     state.members.forEach((member) => {
       const cells = [];
+      const egpCells = [];
       let rowTotal = 0;
+      let rowEgp = 0;
       for (let m = 1; m <= n; m++) {
         const amt = memberPaidAmount(state, member.id, m);
         colSums[m - 1] += amt;
         rowTotal += amt;
         cells.push(amt);
+        if (foreign) {
+          const egp = paymentEgpAmount(state, member.id, m) ?? 0;
+          colEgpSums[m - 1] += egp;
+          rowEgp += egp;
+          egpCells.push(egp);
+        }
       }
-      lines.push([esc(member.name), ...cells, rowTotal].join(","));
+      lines.push([esc(member.name), ...cells, rowTotal, ...egpCells, ...(foreign ? [rowEgp] : [])].join(","));
     });
     const grand = colSums.reduce((a, b) => a + b, 0);
-    lines.push([esc("الإجمالي"), ...colSums, grand].join(","));
+    const grandEgp = colEgpSums.reduce((a, b) => a + b, 0);
+    lines.push([esc("الإجمالي"), ...colSums, grand, ...(foreign ? [...colEgpSums, grandEgp] : [])].join(","));
     const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -661,7 +701,9 @@ export function PrintSummarySection({ state, lang, t }) {
   const [generated] = useState(() =>
     new Date().toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn"),
   );
-  const money = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
+  const money = (value) => formatDual(value, state, t);
+  const cfg = currencyConfigFor(state);
+  const unit = unitForMode(cfg.mode, t);
 
   return (
     <section className="print-summary" aria-hidden="true">
@@ -682,7 +724,7 @@ export function PrintSummarySection({ state, lang, t }) {
         {t.paidCount}: {paidThisMonth.length}/{state.members.length}
       </p>
       <p>
-        {t.collected}: {money(collected)}
+        {t.collected}: {monthCollectedLabel(state, month, t)}
       </p>
       <p>
         {t.remaining}: {money(remaining)}
@@ -709,8 +751,8 @@ export function PrintSummarySection({ state, lang, t }) {
                   {isPaid(state, member.id, month)
                     ? t.statusPaid
                     : partial
-                      ? `${t.partialPaid} · ${fill(t.paidAmountText, { amount: formatMoney(amt), currency: t.currencyUnit })} · ${fill(t.remainingAmountText, { amount: formatMoney(due - amt), currency: t.currencyUnit })}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: t.currencyUnit })}` : ""}`
-                      : `${t.statusPending}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: t.currencyUnit })}` : ""}`}
+                      ? `${t.partialPaid} · ${fill(t.paidAmountText, { amount: formatMoney(amt), currency: unit })}${egpSuffixForEntry(amt, state.payments?.[month]?.[member.id], state, t)} · ${fill(t.remainingAmountText, { amount: formatMoney(due - amt), currency: unit })}${egpSuffix(due - amt, cfg, t)}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: unit })}${egpSuffix(fee, cfg, t)}` : ""}`
+                      : `${t.statusPending}${fee > 0 ? ` · ${fill(t.lateFeeChip, { amount: formatMoney(fee), currency: unit })}${egpSuffix(fee, cfg, t)}` : ""}`}
                 </td>
               </tr>
             );
@@ -725,7 +767,9 @@ export function PrintSummarySection({ state, lang, t }) {
 // Shown only when the owner clicks تقرير PDF (body.gameya-pdf-mode);
 // the regular month-summary print above is unchanged without that class.
 export function PdfReportSection({ state, lang, t }) {
-  const money = (value) => `${formatMoney(value)} ${t.currencyUnit}`;
+  const money = (value) => formatDual(value, state, t);
+  const cfg = currencyConfigFor(state);
+  const unit = unitForMode(cfg.mode, t);
   const [generated] = useState(() =>
     new Date().toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn"),
   );
@@ -742,7 +786,7 @@ export function PdfReportSection({ state, lang, t }) {
       <p>{fill(t.printGeneratedAt, { date: generated })}</p>
       {winner && (
         <p>
-          {fill(t.auctionWinner, { name: winner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(discount), currency: t.currencyUnit })}
+          {fill(t.auctionWinner, { name: winner.name })} · {fill(t.auctionDiscount, { amount: formatMoney(discount), currency: unit })}{egpSuffix(discount, cfg, t)}
         </p>
       )}
       <h3>{t.pdfAllMonths}</h3>
@@ -770,7 +814,7 @@ export function PdfReportSection({ state, lang, t }) {
                 <td>{fill(t.monthAndLabel, { month: m, label: monthLabelForLang(labelForMonth(m), lang) })}</td>
                 <td>{receiverMember ? receiverMember.name : "—"}{isCurrent && winner ? ` (${t.auctionChanged})` : ""}{memberShare(receiverMember) === 0.5 ? ` · ${t.shareHalf}` : ""}</td>
                 <td>{money(payoutAmount(state, receiverMember, isCurrent))}</td>
-                <td>{money(collected)}</td>
+                <td>{monthCollectedLabel(state, m, t)}</td>
                 <td>{money(dueTotal - collected)}</td>
                 <td>{`${paid}/${state.members.length}`}</td>
               </tr>
@@ -804,7 +848,7 @@ export function PdfReportSection({ state, lang, t }) {
                 <td>{member.name}</td>
                 <td>{memberShare(member) === 0.5 ? t.shareHalf : t.shareFull}</td>
                 <td>{monthsPaid}</td>
-                <td>{money(totalPaid)}</td>
+                <td>{memberTotalPaidLabel(state, member.id, t, state.currentMonth)}</td>
                 <td>{money(Math.max(0, totalDue - totalPaid))}</td>
               </tr>
             );
@@ -848,11 +892,11 @@ export function StatsCard({ state, t }) {
       </div>
       <div className="hairline" />
       <div className="stats-row">
-        <LeaderRow label={t.collectedSoFar} value={formatMoney(collectedSoFar)} />
+        <LeaderRow label={t.collectedSoFar} value={formatDual(collectedSoFar, state, t, { withUnit: false })} />
       </div>
       <div className="hairline" />
       <div className="stats-row">
-        <LeaderRow label={t.remainingOverall} value={formatMoney(remainingOverall)} />
+        <LeaderRow label={t.remainingOverall} value={formatDual(remainingOverall, state, t, { withUnit: false })} />
       </div>
       <div className="hairline" />
       <div className="stats-row">
@@ -975,13 +1019,11 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
   const partialThisMonth = paidAmtThisMonth > 0 && !paidThisMonth;
   const info = dueInfo(state, lang);
 
-  // Total paid so far sums actual amounts (partials included); the
-  // months-paid count only counts fully-paid months.
+  // The months-paid count only counts fully-paid months; the paid total
+  // itself is rendered by memberTotalPaidLabel (snapshot-aware, Stage 27).
   let monthsPaid = 0;
-  let totalPaid = 0;
   for (let m = 1; m <= month; m++) {
     if (isPaid(state, member.id, m)) monthsPaid += 1;
-    totalPaid += memberPaidAmount(state, member.id, m);
   }
 
   function labelForMonth(m) {
@@ -1020,7 +1062,7 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
             paidThisMonth
               ? t.statusPaid
               : partialThisMonth
-                ? `${t.partialPaid} · ${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`
+                ? `${t.partialPaid} · ${formatDual(memberDueAmount(state, member, month) - paidAmtThisMonth, state, t)}`
                 : t.statusPending
           }
         />
@@ -1028,18 +1070,18 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
           <>
             <LeaderRow
               label={t.paidAmountText.replace(/\{amount\}.*/, "").trim()}
-              value={`${formatMoney(paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={formatDualForEntry(paidAmtThisMonth, state.payments?.[month]?.[member.id], state, t)}
             />
             <LeaderRow
               label={t.remainingAmountText.replace(/\{amount\}.*/, "").trim()}
-              value={`${formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth)} ${t.currencyUnit}`}
+              value={formatDual(memberDueAmount(state, member, month) - paidAmtThisMonth, state, t)}
             />
           </>
         )}
         {!paidThisMonth && applicableLateFee(state, month) > 0 && (
           <LeaderRow
             label={t.lateFeeTitle}
-            value={`${formatMoney(applicableLateFee(state, month))} ${t.currencyUnit}`}
+            value={formatDual(applicableLateFee(state, month), state, t)}
           />
         )}
         <LeaderRow
@@ -1048,7 +1090,7 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
         />
         <LeaderRow
           label={t.totalPaid}
-          value={`${formatMoney(totalPaid)} ${t.currencyUnit}`}
+          value={memberTotalPaidLabel(state, member.id, t, month)}
         />
         {honoursForMember(state, member.id).length > 0 && (
           <LeaderRow
@@ -1079,8 +1121,8 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
           <p className="slip-pay-text">
             {fill(t.thisMonthInstalment, {
               amount: formatMoney(memberDueAmount(state, member, month)),
-              currency: t.currencyUnit,
-            })}
+              currency: unitForMode(currencyConfigFor(state).mode, t),
+            })}{egpSuffix(memberDueAmount(state, member, month), currencyConfigFor(state), t)}
           </p>
           {paidThisMonth ? (
             <>
@@ -1089,14 +1131,14 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
             </>
           ) : partialThisMonth ? (
             <span className="chip chip-partial">
-              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: t.currencyUnit })}
+              {t.partialPaid} · {fill(t.remainingAmountText, { amount: formatMoney(memberDueAmount(state, member, month) - paidAmtThisMonth), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(memberDueAmount(state, member, month) - paidAmtThisMonth, currencyConfigFor(state), t)}
             </span>
           ) : (
             <StampCircle big={t.statusPending} tone="unpaid" className="stamp-sm" />
           )}
         </div>
         {!paidThisMonth && applicableLateFee(state, month) > 0 && (
-          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: t.currencyUnit })}</span></p>
+          <p><span className="chip chip-partial">{fill(t.lateFeeChip, { amount: formatMoney(applicableLateFee(state, month)), currency: unitForMode(currencyConfigFor(state).mode, t) })}{egpSuffix(applicableLateFee(state, month), currencyConfigFor(state), t)}</span></p>
         )}
         {!paidThisMonth && info && (
           <p className={`small-muted note-${info.tone}`} style={{ marginTop: 8 }}>
@@ -1141,7 +1183,7 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
                   </span>
                   {partial ? (
                     <span className="chip chip-partial history-status">
-                      {t.partialPaid} · {formatMoney(memberDueAmount(state, member, m) - amt)} {t.currencyUnit}
+                      {t.partialPaid} · {formatDual(memberDueAmount(state, member, m) - amt, state, t)}
                     </span>
                   ) : (
                     <span className={`chip history-status ${paid ? "chip-paid" : "chip-unpaid"}`}>
@@ -1179,7 +1221,7 @@ export function CollectionChart({ state, t }) {
       <div className="chart-bars" role="img" aria-label={t.collectionByMonth}>
         {bars.map((bar) => (
           <div key={bar.m} className="chart-col">
-            <span className="chart-value">{formatMoney(bar.collected)}</span>
+            <span className="chart-value">{formatDual(bar.collected, state, t, { withUnit: false })}</span>
             <div className="chart-track">
               <div className="chart-bar" style={{ height: `${bar.pct}%` }} />
             </div>
@@ -1221,6 +1263,7 @@ const LOG_ACTION_KEYS = {
   "payout-part-paid": "logPayoutPartPaid",
   "payout-part-undo": "logPayoutPartUndo",
   guarantor: "logGuarantor",
+  "currency-rate": "logCurrencyRate",
 };
 
 export function AuditLogSection({ state, lang, t }) {
@@ -1242,7 +1285,19 @@ export function AuditLogSection({ state, lang, t }) {
             if (entry.memberId && nameById.has(entry.memberId)) parts.push(nameById.get(entry.memberId));
             if (entry.otherMemberId && nameById.has(entry.otherMemberId)) parts.push(nameById.get(entry.otherMemberId));
             if (entry.month) parts.push(fill(t.monthOf, { n: entry.month }));
-            if (typeof entry.amount === "number") parts.push(`${formatMoney(entry.amount)} ${t.currencyUnit}`);
+            if (typeof entry.amount === "number") {
+              parts.push(
+                entry.rate
+                  ? formatDualForEntry(entry.amount, entry, state, t)
+                  : `${formatMoney(entry.amount)} ${unitForMode(currencyConfigFor(state).mode, t)}`,
+              );
+            }
+            if (entry.action === "currency-rate") {
+              if (entry.currencyMode) parts.push(longUnitForMode(entry.currencyMode, t));
+              if (entry.rate) {
+                parts.push(fill(t.logCurrencyRateDetail, { rate: formatMoney(entry.rate), date: entry.rateUpdatedAt || "" }));
+              }
+            }
             const when = entry.at
               ? new Date(entry.at).toLocaleString(locale)
               : "";

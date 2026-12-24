@@ -236,12 +236,29 @@ function buildMessage(ledger, member, sub, diff) {
   const monthNum = ledger.currentMonth;
   const due = dueText(diff, lang);
   const title = ledger.name || "";
+  // Stage 27: foreign ledgers also carry the EGP equivalent at the
+  // owner's stored rate; EGP ledgers keep the exact old wording.
+  const mode = ledger.currencyMode === "USD" || ledger.currencyMode === "GOLD_GRAM" ? ledger.currencyMode : "EGP";
+  const rate = Number(ledger.currencyRate);
+  const rateDate = typeof ledger.currencyRateUpdatedAt === "string" ? ledger.currencyRateUpdatedAt : "";
+  const hasRate = mode !== "EGP" && Number.isFinite(rate) && rate > 0;
+  const egp = hasRate ? Math.round(remaining * rate * 100) / 100 : 0;
+  const egpText = hasRate ? egp.toLocaleString("en-US") : "";
+  const unit =
+    lang === "en"
+      ? mode === "USD" ? "USD" : mode === "GOLD_GRAM" ? "gram of gold" : "EGP"
+      : mode === "USD" ? "دولار" : mode === "GOLD_GRAM" ? "جرام دهب" : "ج";
+  const egpPart = !hasRate
+    ? ""
+    : lang === "en"
+      ? ` ≈ ${egpText} EGP at rate ${rate.toLocaleString("en-US")}${rateDate ? ` on ${rateDate}` : ""}`
+      : ` ≈ ${egpText} ج بسعر ${rate.toLocaleString("en-US")}${rateDate ? ` بتاريخ ${rateDate}` : ""}`;
   const body =
     lang === "en"
-      ? `Instalment reminder: ${amount} EGP remaining for month ${monthNum} · ${label}` +
+      ? `Instalment reminder: ${amount} ${unit}${egpPart} remaining for month ${monthNum} · ${label}` +
         (receiver ? `, receiver ${receiver}` : "") +
         `. ${due}.`
-      : `تذكير بقسط الجمعية: باقي ${amount} ج عن شهر ${monthNum} · ${label}` +
+      : `تذكير بقسط الجمعية: باقي ${amount} ${unit}${egpPart} عن شهر ${monthNum} · ${label}` +
         (receiver ? `، والمستلم ${receiver}` : "") +
         `. ${due}.`;
   void member;

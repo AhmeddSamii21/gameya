@@ -73,6 +73,18 @@ import {
   listAutoBackups,
   autoBackupSkippedAt,
   normalizePhone,
+  generateDrawProposal,
+  applyDraw,
+  lastDraw,
+  emergencyFund,
+  emergencyCollectedThisMonth,
+  setEmergencySettings,
+  addEmergencyEntry,
+  payoutSplitFor,
+  setPayoutSplit,
+  markPayoutPartPaid,
+  normalizeGuarantor,
+  updateMemberGuarantor,
 } from "./data/store";
 import {
   currentMonthForecast,
@@ -129,6 +141,8 @@ import {
   ReliabilityChip,
   StreakBadge,
   AnomalyChip,
+  HonourBoard,
+  GuarantorChip,
 } from "./components";
 import { onForegroundPushMessage } from "./push";
 
@@ -347,9 +361,202 @@ function AnnouncementBanner({ state, t }) {
   );
 }
 
+// ---------- Stage 26: payout split + emergency fund cards ----------
+
+function isoDateAfterDays(days) {
+  const d = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function equalSplitParts(count, total) {
+  const base = Math.floor(total / count);
+  return Array.from({ length: count }, (_, i) => ({
+    amount: i === count - 1 ? total - base * (count - 1) : base,
+    dueDate: isoDateAfterDays(30 * (i + 1)),
+  }));
+}
+
+function PayoutSplitSection({ state, isOwner = false, onSaveSplit, onMarkPartPaid, t }) {
+  const receiver = auctionWinnerMember(state) || state.members[state.currentMonth - 1] || null;
+  const total = payoutAmount(state, receiver, true);
+  const existing = receiver ? payoutSplitFor(state, state.currentMonth, receiver.id) : null;
+  const [count, setCount] = useState(existing ? existing.parts.length : 2);
+  const [parts, setParts] = useState(() =>
+    existing ? existing.parts.map((p) => ({ amount: String(p.amount), dueDate: p.dueDate })) : equalSplitParts(2, total).map((p) => ({ amount: String(p.amount), dueDate: p.dueDate })),
+  );
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  if (!receiver || (!isOwner && !existing)) return null;
+
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    const clean = parts.map((p) => ({ amount: Number(p.amount), dueDate: p.dueDate }));
+    if (clean.some((p) => !Number.isFinite(p.amount) || p.amount <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(p.dueDate))) {
+      setError(t.errPaymentAmount);
+      return;
+    }
+    if (clean.reduce((sum, p) => sum + p.amount, 0) !== total) {
+      setError(fill(t.payoutSplitSumError, { amount: formatMoney(total), currency: t.currencyUnit }));
+      return;
+    }
+    setBusy(true);
+    const ok = await onSaveSplit(state.currentMonth, receiver.id, clean);
+    setBusy(false);
+    if (ok) setError("");
+  }
+
+  async function togglePartPaid(index, paid) {
+    if (busy) return;
+    setBusy(true);
+    await onMarkPartPaid(state.currentMonth, receiver.id, index, paid);
+    setBusy(false);
+  }
+
+  return (
+    <section className="card payout-split-card" aria-label={t.payoutSplitTitle}>
+      <h2 className="section-title">{t.payoutSplitTitle}</h2>
+      <p className="small-muted">{fill(t.payoutSplitReceiver, { name: receiver.name })} · {fill(t.payoutSplitTotal, {})}: {formatMoney(total)} {t.currencyUnit}</p>
+      {existing && (
+        <div className="auction-bids">
+          {existing.parts.map((part, i) => (
+            <div key={i} className="auction-bid-row payout-part-row">
+              <span className="auction-bid-name">{fill(t.payoutSplitPart, { n: i + 1 })}</span>
+              <span className="small-muted">{formatMoney(part.amount)} {t.currencyUnit} · {part.dueDate}</span>
+              <span className={part.paidAt ? "chip chip-paid" : "chip chip-unpaid"}>{part.paidAt ? t.payoutSplitPaid : t.payoutSplitUnpaid}</span>
+              {isOwner && (
+                <button type="button" className="ghost-btn" disabled={busy} onClick={() => togglePartPaid(i, !part.paidAt)}>
+                  {part.paidAt ? t.payoutSplitMarkUnpaid : t.payoutSplitMarkPaid}
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+      {isOwner && (
+        <form className="add-form" onSubmit={submit}>
+          <div className="settings-field">
+            <label htmlFor="split-count">{t.payoutSplitPartsCount}</label>
+            <select
+              id="split-count"
+              className="settings-input"
+              value={count}
+              disabled={busy}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                setCount(n);
+                setParts(existing && existing.parts.length === n ? existing.parts.map((p) => ({ amount: String(p.amount), dueDate: p.dueDate })) : equalSplitParts(n, total).map((p) => ({ amount: String(p.amount), dueDate: p.dueDate })));
+                setError("");
+              }}
+            >
+              {[2, 3, 4].map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </div>
+          {parts.map((part, i) => (
+            <div key={i} className="settings-field">
+              <label htmlFor={`split-amount-${i}`}>{fill(t.payoutSplitPart, { n: i + 1 })} — {t.payoutSplitAmount}</label>
+              <input
+                id={`split-amount-${i}`}
+                className="settings-input"
+                type="number"
+                min="1"
+                inputMode="numeric"
+                value={part.amount}
+                disabled={busy}
+                onChange={(e) => { const next = [...parts]; next[i] = { ...next[i], amount: e.target.value }; setParts(next); setError(""); }}
+              />
+              <label htmlFor={`split-date-${i}`}>{t.payoutSplitDueDate}</label>
+              <input
+                id={`split-date-${i}`}
+                className="settings-input"
+                type="date"
+                value={part.dueDate}
+                disabled={busy}
+                onChange={(e) => { const next = [...parts]; next[i] = { ...next[i], dueDate: e.target.value }; setParts(next); setError(""); }}
+              />
+            </div>
+          ))}
+          {error && <p className="field-error" role="alert">{error}</p>}
+          <button type="submit" className="primary-btn" disabled={busy}>{t.payoutSplitSet}</button>
+        </form>
+      )}
+    </section>
+  );
+}
+
+function EmergencyFundCard({ state, isOwner = false, onAddEntry, t }) {
+  const [memberId, setMemberId] = useState(state.members[0]?.id || "");
+  const [type, setType] = useState("in");
+  const [amount, setAmount] = useState("");
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fund = emergencyFund(state);
+  if (!fund.enabled) return null;
+  const collected = emergencyCollectedThisMonth(state);
+
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    const value = Number(amount);
+    if (!memberId || amount.trim() === "" || !Number.isFinite(value) || value <= 0) {
+      setError(t.errPaymentAmount);
+      return;
+    }
+    if (type === "out" && value > fund.balance) {
+      setError(t.emergencyInsufficient);
+      return;
+    }
+    setBusy(true);
+    const ok = await onAddEntry({ memberId, amount: value, type, note });
+    setBusy(false);
+    if (ok) {
+      setAmount("");
+      setNote("");
+      setError("");
+    }
+  }
+
+  return (
+    <section className="card emergency-card" aria-label={t.emergencyTitle}>
+      <h2 className="section-title">{t.emergencyTitle}</h2>
+      <LeaderRow label={t.emergencyBalance} value={`${formatMoney(fund.balance)} ${t.currencyUnit}`} />
+      <LeaderRow label={t.emergencyCollectedThisMonth} value={`${formatMoney(collected)} ${t.currencyUnit}`} />
+      {isOwner && (
+        <form className="add-form" onSubmit={submit}>
+          <div className="settings-field">
+            <label htmlFor="emergency-member">{t.emergencyMember}</label>
+            <select id="emergency-member" className="settings-input" value={memberId} disabled={busy} onChange={(e) => setMemberId(e.target.value)}>
+              {state.members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </select>
+          </div>
+          <div className="settings-field">
+            <label htmlFor="emergency-type">{t.emergencyTitle}</label>
+            <select id="emergency-type" className="settings-input" value={type} disabled={busy} onChange={(e) => setType(e.target.value)}>
+              <option value="in">{t.emergencyTypeIn}</option>
+              <option value="out">{t.emergencyTypeOut}</option>
+            </select>
+          </div>
+          <div className="settings-field">
+            <label htmlFor="emergency-amount">{t.emergencyAmount}</label>
+            <input id="emergency-amount" className="settings-input" type="number" min="1" inputMode="numeric" value={amount} disabled={busy} aria-invalid={Boolean(error)} onChange={(e) => { setAmount(e.target.value); setError(""); }} />
+          </div>
+          <div className="settings-field">
+            <label htmlFor="emergency-note">{t.emergencyNote}</label>
+            <input id="emergency-note" className="settings-input" type="text" placeholder={t.emergencyNotePlaceholder} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+          </div>
+          {error && <p className="field-error" role="alert">{error}</p>}
+          <button type="submit" className="primary-btn" disabled={busy}>{t.emergencyAdd}</button>
+        </form>
+      )}
+    </section>
+  );
+}
+
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim }) {
+function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim, onAddEmergencyEntry, onSavePayoutSplit, onMarkPayoutPartPaid }) {
   const location = useLocation();
   const [payingMember, setPayingMember] = useState(null);
   const [claimToApprove, setClaimToApprove] = useState(null);
@@ -498,6 +705,8 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
 
       <StatsCard state={state} t={t} />
 
+      <HonourBoard state={state} lang={lang} t={t} showScore={isOwner} />
+
       <CollectionChart state={state} t={t} />
 
       <div className="home-grid">
@@ -591,6 +800,7 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
                       : 0
                   }
                   lateFee={lateFeeNow}
+                  guarantorNode={canEdit ? <GuarantorChip state={state} member={member} lang={lang} t={t} /> : null}
                   t={t}
                 />
               ))
@@ -598,6 +808,17 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
           </section>
         </div>
       </div>
+
+      <EmergencyFundCard state={state} isOwner={isOwner} onAddEntry={onAddEmergencyEntry} t={t} />
+
+      <PayoutSplitSection
+        key={`${state.currentMonth}-${(auctionWinnerMember(state) || scheduledReceiver)?.id || ""}-${payoutSplitFor(state, state.currentMonth, (auctionWinnerMember(state) || scheduledReceiver)?.id || "")?.parts.map((p) => `${p.amount}:${p.paidAt || ""}`).join(",") || ""}`}
+        state={state}
+        isOwner={isOwner}
+        onSaveSplit={onSavePayoutSplit}
+        onMarkPartPaid={onMarkPayoutPartPaid}
+        t={t}
+      />
 
       {isOwner && dueDateSet && (
         <section className="card" aria-label={t.earlyRiskTitle}>
@@ -748,6 +969,8 @@ function Members({ state, canEdit, isOwner = false, headerProps, onAdd, onShareM
         <span className="chip chip-unpaid">{fill(t.pendingCountChip, { count: unpaidCount })}</span>
       </div>
 
+      <HonourBoard state={state} lang={lang} t={t} showScore={isOwner} />
+
       <input
         type="text"
         className="search-input"
@@ -808,6 +1031,7 @@ function Members({ state, canEdit, isOwner = false, headerProps, onAdd, onShareM
                       <AnomalyChip state={state} memberId={member.id} t={t} />
                     </>
                   )}
+                  {canEdit && <GuarantorChip state={state} member={member} lang={lang} t={t} />}
                 </span>
                 <span className="t-role">{role}</span>
                 {partial ? (
@@ -906,7 +1130,7 @@ function SwapConfirmModal({ a, b, warn, busy, onClose, onConfirm, t }) {
 
 // ---------- Schedule: "/schedule" ----------
 
-function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuctionBid, onAuctionApprove, onAuctionClear, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t }) {
+function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuctionBid, onAuctionApprove, onAuctionClear, headerProps, onSetPaidForMonth, onSwapTurns, online, fromCache, lang, t, onApplyDraw, onSavePayoutSplit, onMarkPayoutPartPaid }) {
   const location = useLocation();
   const [openMonth, setOpenMonth] = useState(null);
   const [busyKey, setBusyKey] = useState(null);
@@ -915,6 +1139,23 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
   const [bidMemberId, setBidMemberId] = useState(state.members[0]?.id || "");
   const [bidAmount, setBidAmount] = useState("");
   const [auctionBusy, setAuctionBusy] = useState(false);
+  const [drawProposal, setDrawProposal] = useState(null);
+  const [drawBusy, setDrawBusy] = useState(false);
+  const hasFutureTurns = state.members.length - state.currentMonth >= 2;
+  const latestDraw = lastDraw(state);
+
+  function openDraw() {
+    const proposal = generateDrawProposal(state);
+    if (proposal) setDrawProposal(proposal);
+  }
+
+  async function confirmDraw() {
+    if (!drawProposal || drawBusy) return;
+    setDrawBusy(true);
+    const ok = await onApplyDraw(drawProposal.order, drawProposal.seed);
+    setDrawBusy(false);
+    if (ok) setDrawProposal(null);
+  }
   const auction = auctionForCurrent(state);
   const auctionWinner = auctionWinnerMember(state);
   const sortedBids = auction ? [...auction.bids].sort((a, b) => b.amount - a.amount) : [];
@@ -999,6 +1240,20 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
     <div className="page page-enter" key={location.pathname}>
       <Header state={state} {...headerProps} />
       <OfflineBanner online={online} fromCache={fromCache} t={t} />
+      {(isOwner && hasFutureTurns) || latestDraw ? (
+        <section className="card draw-card">
+          {latestDraw && (
+            <p className="small-muted draw-last">
+              {fill(t.lastDrawText, {
+                date: new Date(latestDraw.at).toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn", { day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }),
+              })}
+            </p>
+          )}
+          {isOwner && hasFutureTurns && (
+            <button type="button" className="primary-btn" onClick={openDraw}>{t.drawButton}</button>
+          )}
+        </section>
+      ) : null}
       <section className="card card-list schedule-card">
         {state.members.map((member, index) => (
           <div
@@ -1030,6 +1285,15 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
           </div>
         ))}
       </section>
+
+      <PayoutSplitSection
+        key={`schedule-${state.currentMonth}-${(auctionWinnerMember(state) || state.members[state.currentMonth - 1])?.id || ""}-${payoutSplitFor(state, state.currentMonth, (auctionWinnerMember(state) || state.members[state.currentMonth - 1])?.id || "")?.parts.map((p) => `${p.amount}:${p.paidAt || ""}`).join(",") || ""}`}
+        state={state}
+        isOwner={isOwner}
+        onSaveSplit={onSavePayoutSplit}
+        onMarkPartPaid={onMarkPayoutPartPaid}
+        t={t}
+      />
 
       {isOwner && (
         <section className="card future-forecast-card" aria-label={t.futureForecastTitle}>
@@ -1110,6 +1374,33 @@ function Schedule({ state, canEdit, isOwner = false, canSwap, canAuction, onAuct
             </>
           )}
         </section>
+      )}
+
+      {drawProposal && (
+        <Modal
+          title={t.drawTitle}
+          onClose={() => setDrawProposal(null)}
+          onConfirm={confirmDraw}
+          confirmLabel={t.drawApply}
+          busy={drawBusy}
+          t={t}
+        >
+          <p className="modal-text">{t.drawConfirmText}</p>
+          <p className="small-muted">{t.drawFutureOnly}</p>
+          <div className="draw-list">
+            {drawProposal.order.slice(state.currentMonth).map((id, i) => {
+              const member = state.members.find((m) => m.id === id);
+              return (
+                <div key={id} className="draw-row" style={{ animationDelay: `${i * 350}ms` }}>
+                  <span>{fill(t.monthOf, { n: state.currentMonth + i + 1 })}</span>
+                  <span className="leader-dots" aria-hidden="true" />
+                  <span className="member-name">{member ? member.name : id}</span>
+                </div>
+              );
+            })}
+          </div>
+          <button type="button" className="ghost-btn" disabled={drawBusy} onClick={openDraw}>{t.drawAgain}</button>
+        </Modal>
       )}
 
       {canSwap && swapSelection.length === 2 && (
@@ -1388,6 +1679,23 @@ function MemberView({ state, needsSetup, loadError, onRetry, online, fromCache, 
             {slipWinner.id === member.id && (
               <LeaderRow label={t.auctionDiscount.replace(/\{amount\}.*/, "").trim()} value={`${formatMoney(auctionDiscount(state))} ${t.currencyUnit}`} />
             )}
+          </>
+        )}
+        {emergencyFund(state).enabled && (
+          <LeaderRow
+            label={t.emergencyBalance}
+            value={`${formatMoney(emergencyFund(state).balance)} ${t.currencyUnit}`}
+          />
+        )}
+        {myTurn === month && payoutSplitFor(state, month, member.id) && (
+          <>
+            {payoutSplitFor(state, month, member.id).parts.map((part, i) => (
+              <LeaderRow
+                key={i}
+                label={`${fill(t.payoutSplitPart, { n: i + 1 })} · ${part.dueDate}`}
+                value={`${formatMoney(part.amount)} ${t.currencyUnit} · ${part.paidAt ? t.payoutSplitPaid : t.payoutSplitUnpaid}`}
+              />
+            ))}
           </>
         )}
         {partialThisMonth && (
@@ -2092,12 +2400,15 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
 }
 
 // Section 3: one editable row per member. Renaming saves on blur/Enter.
-function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, onPhone, onQr, onShare, canShare = false, canEdit, t }) {
+function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteRequest, onPhone, onQr, onShare, canShare = false, canEdit, onGuarantor, canGuarantor = false, t }) {
   const [value, setValue] = useState(member.name);
   const [phoneValue, setPhoneValue] = useState(member.phone || "");
+  const [guarantorName, setGuarantorName] = useState(normalizeGuarantor(member)?.name || "");
+  const [guarantorPhone, setGuarantorPhone] = useState(normalizeGuarantor(member)?.phone || "");
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [phoneDirty, setPhoneDirty] = useState(false);
+  const [guarantorDirty, setGuarantorDirty] = useState(false);
 
   const [prevName, setPrevName] = useState(member.name);
   if (member.name !== prevName) {
@@ -2108,6 +2419,16 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
   if ((member.phone || "") !== prevPhone) {
     setPrevPhone(member.phone || "");
     if (!phoneDirty) setPhoneValue(member.phone || "");
+  }
+  const storedGuarantor = normalizeGuarantor(member);
+  const [prevGuarantor, setPrevGuarantor] = useState(`${storedGuarantor?.name || ""}|${storedGuarantor?.phone || ""}`);
+  const guarantorSnapshot = `${storedGuarantor?.name || ""}|${storedGuarantor?.phone || ""}`;
+  if (guarantorSnapshot !== prevGuarantor) {
+    setPrevGuarantor(guarantorSnapshot);
+    if (!guarantorDirty) {
+      setGuarantorName(storedGuarantor?.name || "");
+      setGuarantorPhone(storedGuarantor?.phone || "");
+    }
   }
 
   async function saveName() {
@@ -2146,6 +2467,28 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
     setBusy(false);
     setPhoneDirty(false);
     if (!ok) setPhoneValue(member.phone || "");
+  }
+
+  async function saveGuarantor() {
+    if (!canGuarantor || !onGuarantor) {
+      setGuarantorDirty(false);
+      setGuarantorName(storedGuarantor?.name || "");
+      setGuarantorPhone(storedGuarantor?.phone || "");
+      return;
+    }
+    const clean = { name: guarantorName.trim(), phone: guarantorPhone.trim() };
+    if (clean.name === (storedGuarantor?.name || "") && clean.phone === (storedGuarantor?.phone || "")) {
+      setGuarantorDirty(false);
+      return;
+    }
+    setBusy(true);
+    const ok = await onGuarantor(member.id, clean);
+    setBusy(false);
+    setGuarantorDirty(false);
+    if (!ok) {
+      setGuarantorName(storedGuarantor?.name || "");
+      setGuarantorPhone(storedGuarantor?.phone || "");
+    }
   }
 
   async function move(direction) {
@@ -2246,6 +2589,33 @@ function MemberSettingsRow({ member, index, count, onRename, onMove, onDeleteReq
         }}
         onBlur={savePhone}
       />
+      {canGuarantor && (
+        <>
+          <input
+            className="member-phone-input"
+            type="text"
+            value={guarantorName}
+            disabled={busy}
+            placeholder={t.guarantorNameLabel}
+            aria-label={`${t.guarantorNameLabel}: ${member.name}`}
+            onChange={(e) => { setGuarantorDirty(true); setGuarantorName(e.target.value); }}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+            onBlur={saveGuarantor}
+          />
+          <input
+            className="member-phone-input"
+            type="tel"
+            dir="ltr"
+            value={guarantorPhone}
+            disabled={busy}
+            placeholder={t.guarantorPhoneLabel}
+            aria-label={`${t.guarantorPhoneLabel}: ${member.name}`}
+            onChange={(e) => { setGuarantorDirty(true); setGuarantorPhone(e.target.value); }}
+            onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } }}
+            onBlur={saveGuarantor}
+          />
+        </>
+      )}
     </div>
   );
 }
@@ -2605,6 +2975,73 @@ function LedgersSection({ ledgerId, userUid, lang, t, showToast, onCreateLedger,
   );
 }
 
+function EmergencySettingsSection({ state, onSave, lang, t }) {
+  const fund = emergencyFund(state);
+  const [enabled, setEnabled] = useState(fund.enabled);
+  const [perMember, setPerMember] = useState(String(fund.monthlyPerMember || 0));
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const nameById = new Map(state.members.map((m) => [m.id, m.name]));
+
+  async function submit(e) {
+    e.preventDefault();
+    if (busy) return;
+    const value = Number(perMember);
+    if (perMember.trim() === "" || !Number.isFinite(value) || value < 0 || (enabled && value < 1)) {
+      setError(t.errAmount);
+      return;
+    }
+    setBusy(true);
+    const ok = await onSave(enabled, value);
+    setBusy(false);
+    if (ok) setError("");
+  }
+
+  return (
+    <section className="card settings-card">
+      <h3 className="settings-section-title">{t.emergencyTitle}</h3>
+      <form onSubmit={submit} noValidate>
+        <div className="settings-field">
+          <label className="settings-check-label">
+            <input type="checkbox" checked={enabled} disabled={busy} onChange={(e) => { setEnabled(e.target.checked); setError(""); }} />
+            {" "}{t.emergencyEnable}
+          </label>
+        </div>
+        <div className="settings-field">
+          <label htmlFor="emergency-per-member">{t.emergencyMonthlyLabel}</label>
+          <input
+            id="emergency-per-member"
+            className="settings-input"
+            type="number"
+            min="0"
+            inputMode="numeric"
+            value={perMember}
+            disabled={busy}
+            aria-invalid={Boolean(error)}
+            onChange={(e) => { setPerMember(e.target.value); setError(""); }}
+          />
+          {error && <p className="field-error">{error}</p>}
+        </div>
+        <LeaderRow label={t.emergencyBalance} value={`${formatMoney(fund.balance)} ${t.currencyUnit}`} />
+        <LeaderRow label={t.emergencyCollectedThisMonth} value={`${formatMoney(emergencyCollectedThisMonth(state))} ${t.currencyUnit}`} />
+        <button type="submit" className="primary-btn" disabled={busy}>{t.saveData}</button>
+      </form>
+      {fund.entries.length > 0 && (
+        <div className="audit-log-list" style={{ marginTop: 12 }}>
+          {[...fund.entries].reverse().slice(0, 10).map((entry) => (
+            <div key={entry.id} className="audit-log-row">
+              <span className="audit-log-text">
+                {entry.type === "in" ? t.emergencyTypeIn : t.emergencyTypeOut} · {nameById.get(entry.memberId) || entry.memberId} · {formatMoney(entry.amount)} {t.currencyUnit}{entry.note ? ` · ${entry.note}` : ""}
+              </span>
+              <span className="audit-log-date">{new Date(entry.at).toLocaleString(lang === "en" ? "en-US" : "ar-EG-u-nu-latn")}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
 function AnnouncementSettingsSection({ state, onSave, t }) {
   const [value, setValue] = useState(typeof state.announcement === "string" ? state.announcement : "");
   const [busy, setBusy] = useState(false);
@@ -2872,6 +3309,8 @@ function Settings({
   onSetAnnouncement,
   onSetCoManagers,
   onUpdateShare,
+  onUpdateGuarantor,
+  onSetEmergencySettings,
   onRestoreAutoBackup,
   userEmail,
   ledgerId,
@@ -3071,6 +3510,8 @@ function Settings({
                 onPhone={onUpdatePhone}
                 onQr={setQrMember}
                 onShare={onUpdateShare}
+                onGuarantor={onUpdateGuarantor}
+                canGuarantor={isOwner && canEdit}
                 canShare={isOwner && canEdit}
                 canEdit={canEdit}
                 t={t}
@@ -3173,6 +3614,10 @@ function Settings({
 
         {isOwner && (
           <CoManagersSection state={state} onSave={onSetCoManagers} t={t} />
+        )}
+
+        {isOwner && (
+          <EmergencySettingsSection state={state} onSave={onSetEmergencySettings} lang={lang} t={t} />
         )}
 
         <BackupSection
@@ -3979,6 +4424,86 @@ export default function App() {
     }
   }
 
+  async function handleApplyDraw(order, seed) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      const ok = await applyDraw(order, seed, ledgerId);
+      if (ok) showToast(t.drawDoneToast);
+      else showToast(t.writeError);
+      return ok;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleSetEmergencySettings(enabled, monthlyPerMember) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      const ok = await setEmergencySettings(enabled, monthlyPerMember, ledgerId);
+      if (ok) showToast(t.savedData);
+      else showToast(t.errAmount);
+      return ok;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleAddEmergencyEntry(entry) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      const ok = await addEmergencyEntry(entry, ledgerId);
+      if (ok) showToast(t.emergencySavedToast);
+      else showToast(t.emergencyInsufficient);
+      return ok;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleSavePayoutSplit(month, memberId, parts) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      const ok = await setPayoutSplit(month, memberId, parts, ledgerId);
+      if (ok) showToast(t.payoutSplitSaveToast);
+      else showToast(t.writeError);
+      return ok;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleMarkPayoutPartPaid(month, memberId, partIndex, paid) {
+    if (!isOwner || !canEdit) return false;
+    try {
+      await markPayoutPartPaid(month, memberId, partIndex, paid, ledgerId);
+      return true;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
+  async function handleUpdateGuarantor(id, guarantor) {
+    if (!isOwner || !canEdit) return false;
+    if (!isValidPhoneInput(guarantor?.phone)) {
+      showToast(t.phoneInvalid);
+      return false;
+    }
+    try {
+      const ok = await updateMemberGuarantor(id, guarantor, ledgerId);
+      if (ok) showToast(t.guarantorSaved);
+      else showToast(t.phoneInvalid);
+      return ok;
+    } catch {
+      showToast(t.writeError);
+      return false;
+    }
+  }
+
   async function handleRestoreAutoBackup(item) {
     if (!isOwner || !canEdit || !item) return false;
     try {
@@ -4118,6 +4643,9 @@ export default function App() {
                 onRejectClaim={handleRejectClaim}
                 isOwner={isOwner}
                 onAdvanceMonth={handleAdvanceMonth}
+                onAddEmergencyEntry={handleAddEmergencyEntry}
+                onSavePayoutSplit={handleSavePayoutSplit}
+                onMarkPayoutPartPaid={handleMarkPayoutPartPaid}
               />
             }
           />
@@ -4156,6 +4684,9 @@ export default function App() {
                 fromCache={fromCache}
                 headerProps={headerProps}
                 onSetPaidForMonth={handleSetPaidForMonth}
+                onApplyDraw={handleApplyDraw}
+                onSavePayoutSplit={handleSavePayoutSplit}
+                onMarkPayoutPartPaid={handleMarkPayoutPartPaid}
                 lang={lang}
                 t={t}
               />
@@ -4192,6 +4723,8 @@ export default function App() {
                 onSetAnnouncement={handleSetAnnouncement}
                 onSetCoManagers={handleSetCoManagers}
                 onUpdateShare={handleUpdateShare}
+                onUpdateGuarantor={handleUpdateGuarantor}
+                onSetEmergencySettings={handleSetEmergencySettings}
                 onRestoreAutoBackup={handleRestoreAutoBackup}
                 userEmail={user?.email || ""}
                 ledgerId={ledgerId}
@@ -4269,6 +4802,9 @@ export default function App() {
                 onRejectClaim={handleRejectClaim}
                 isOwner={isOwner}
                 onAdvanceMonth={handleAdvanceMonth}
+                onAddEmergencyEntry={handleAddEmergencyEntry}
+                onSavePayoutSplit={handleSavePayoutSplit}
+                onMarkPayoutPartPaid={handleMarkPayoutPartPaid}
               />
             }
           />

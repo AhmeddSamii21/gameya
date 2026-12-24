@@ -498,6 +498,19 @@ h1, h2, h3, .baloo { font-family: "Baloo Bhaijaan 2", "Readex Pro", sans-serif; 
 .t-name .reliability-chip { margin-top: 6px; align-self: flex-start; }
 .t-name-stack { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
 .forecast-basis { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+/* Stage 26: honour board, guarantor chip, draw reveal */
+.crown-icon { color: var(--amber, #b7791f); vertical-align: -3px; flex: none; }
+.honour-title { display: flex; align-items: center; gap: 8px; }
+.honour-current { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.honour-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
+.honour-row + .honour-row { border-top: 1px solid var(--line); }
+.guarantor-chip-row { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.t-name .guarantor-chip-row { align-self: flex-start; }
+.draw-last { margin-top: 0; }
+.draw-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; opacity: 0; animation: drawReveal 0.45s ease forwards; }
+.draw-row + .draw-row { border-top: 1px solid var(--line); }
+@keyframes drawReveal { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .draw-row { animation-duration: 0.01s; } }
 .risk-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 0; }
 .risk-row + .risk-row { border-top: 1px solid var(--line); }
 .risk-info { flex: 1 1 136px; min-width: 0; display: flex; flex-direction: column; gap: 6px; }

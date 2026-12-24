@@ -174,6 +174,10 @@ function seedState() {
       4: { m1: true, m2: true, m4: true, m6: true, m7: true, m8: true, m9: true },
     },
     log: [],
+    drawLog: [],
+    emergency: { enabled: false, monthlyPerMember: 0, balance: 0, entries: [] },
+    honours: [],
+    payoutSplits: [],
   };
 }
 
@@ -903,9 +907,17 @@ export async function advanceMonth(ledgerId = DEFAULT_LEDGER_ID) {
       currentMonth: state.currentMonth + 1,
       currentMonthLabel: getNextMonthLabel(state.currentMonthLabel),
     };
+    // Stage 26 honour: the completed month's top member is stored once.
+    const honours = normalizeHonours(state.honours);
+    const completed = state.currentMonth;
+    if (!honours.some((h) => h.month === completed)) {
+      const top = topMemberForMonth(state, completed);
+      if (top) honours.push({ month: completed, memberId: top.member.id });
+    }
     return {
       currentMonth: nextMonth,
       currentMonthLabel: nextLabel,
+      honours,
       members: state.members,
       dueMode: state.dueMode ?? "none",
       dueDay: state.dueDay ?? null,
@@ -927,6 +939,8 @@ export async function resetLedger(startLabel, ledgerId = DEFAULT_LEDGER_ID) {
       currentMonthLabel: startLabel,
       members: state.members,
       payments: {},
+      honours: [],
+      payoutSplits: [],
       dueMode: state.dueMode ?? "none",
       dueDay: state.dueDay ?? null,
       dueDate: state.dueMode === "date" ? null : state.dueDate ?? null,
@@ -988,6 +1002,10 @@ export function exportBackup(state, ledgerId = DEFAULT_LEDGER_ID) {
       lateFee: normalizeLateFee(state.lateFee),
       autoAdvance: state.autoAdvance === true,
       auction: normalizeAuction(state.auction),
+      drawLog: normalizeDrawLog(state.drawLog),
+      emergency: normalizeEmergency(state.emergency),
+      honours: normalizeHonours(state.honours),
+      payoutSplits: normalizePayoutSplits(state.payoutSplits),
     },
   };
 }
@@ -1029,6 +1047,9 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
     if (typeof clean.phone !== "string") delete clean.phone;
     if (Number(clean.share) === 0.5) clean.share = 0.5;
     else delete clean.share;
+    const guarantor = normalizeGuarantor(clean);
+    if (guarantor && isValidPhoneInput(guarantor.phone)) clean.guarantor = guarantor;
+    else delete clean.guarantor;
     return clean;
   });
   const restoredAuction = normalizeAuction(ledgerData.auction);
@@ -1058,6 +1079,10 @@ export async function restoreLedger(ledger, ledgerId = DEFAULT_LEDGER_ID) {
       lateFee: normalizeLateFee(ledgerData.lateFee),
       autoAdvance: ledgerData.autoAdvance === true,
       auction: restoredAuction,
+      drawLog: normalizeDrawLog(ledgerData.drawLog),
+      emergency: normalizeEmergency(ledgerData.emergency),
+      honours: normalizeHonours(ledgerData.honours).filter((h) => members.some((m) => m.id === h.memberId)),
+      payoutSplits: normalizePayoutSplits(ledgerData.payoutSplits).filter((s) => members.some((m) => m.id === s.memberId)),
     };
   }, ledgerId, { allowCreate: true });
 
@@ -1212,6 +1237,10 @@ export async function createLedger({ name, monthlyAmount, membersCount, firstMon
     members,
     payments: {},
     log: [],
+    drawLog: [],
+    emergency: { enabled: false, monthlyPerMember: 0, balance: 0, entries: [] },
+    honours: [],
+    payoutSplits: [],
     ownerUid: owner.uid,
     ownerEmail: owner.email || "",
     createdAt: Date.now(),
@@ -1704,6 +1733,323 @@ export async function clearAuction(ledgerId = DEFAULT_LEDGER_ID) {
       auction: { month: state.currentMonth, bids: [], winnerId: null },
       log: withLog(state, logEntry("auction-clear", { month: state.currentMonth })),
     };
+  }, ledgerId);
+  return true;
+}
+
+// --- Stage 26: fair draw, emergency fund, honours, payout splits, guarantor ---
+
+function randomHex(byteCount) {
+  const bytes = new Uint8Array(byteCount);
+  window.crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function normalizeDrawLog(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((d) => d && typeof d === "object" && typeof d.seed === "string" && d.seed && Array.isArray(d.order))
+    .map((d) => ({
+      seed: d.seed,
+      at: typeof d.at === "string" && d.at ? d.at : new Date(0).toISOString(),
+      currentMonth: Number.isInteger(d.currentMonth) ? d.currentMonth : 0,
+      order: d.order.filter((id) => typeof id === "string"),
+    }));
+}
+
+export function lastDraw(state) {
+  const log = normalizeDrawLog(state?.drawLog);
+  return log.length ? log[log.length - 1] : null;
+}
+
+// Fisher-Yates over ONLY the future positions (> currentMonth) using
+// crypto randomness; current and past receivers never move. Returns a
+// proposal {seed, order} that the UI shows before applying.
+export function generateDrawProposal(state) {
+  if (!state || !Array.isArray(state.members)) return null;
+  const ids = state.members.map((m) => m.id);
+  const future = ids.slice(state.currentMonth);
+  if (future.length < 2) return null;
+  const seed = randomHex(16);
+  const shuffled = [...future];
+  const rand = new Uint32Array(1);
+  for (let i = shuffled.length - 1; i > 0; i -= 1) {
+    window.crypto.getRandomValues(rand);
+    const j = rand[0] % (i + 1);
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return { seed, order: [...ids.slice(0, state.currentMonth), ...shuffled] };
+}
+
+export async function applyDraw(orderIds, seed, ledgerId = DEFAULT_LEDGER_ID) {
+  const cleanSeed = typeof seed === "string" ? seed.trim() : "";
+  if (!cleanSeed || !Array.isArray(orderIds)) return false;
+  let applied = false;
+  await mutateLedger((state) => {
+    const ids = state.members.map((m) => m.id);
+    const futureCount = ids.length - state.currentMonth;
+    if (futureCount < 2) throw new Error("مفيش أدوار جاية تتغير");
+    if (orderIds.length !== ids.length) throw new Error("القرعة غير صالحة");
+    const prefix = ids.slice(0, state.currentMonth);
+    if (!orderIds.slice(0, state.currentMonth).every((id, i) => id === prefix[i])) throw new Error("القرعة غير صالحة");
+    const futureSet = new Set(ids.slice(state.currentMonth));
+    const proposedFuture = orderIds.slice(state.currentMonth);
+    if (proposedFuture.length !== futureSet.size || !proposedFuture.every((id) => futureSet.has(id))) throw new Error("القرعة غير صالحة");
+    const byId = new Map(state.members.map((m) => [m.id, m]));
+    state.members = orderIds.map((id) => byId.get(id));
+    const drawLog = normalizeDrawLog(state.drawLog);
+    drawLog.push({ seed: cleanSeed, at: new Date().toISOString(), currentMonth: state.currentMonth, order: [...orderIds] });
+    applied = true;
+    return {
+      members: state.members,
+      drawLog: drawLog.slice(-20),
+      log: withLog(state, logEntry("draw", { seed: cleanSeed, month: state.currentMonth })),
+    };
+  }, ledgerId);
+  return applied;
+}
+
+export function normalizeEmergency(value) {
+  const base = { enabled: false, monthlyPerMember: 0, balance: 0, entries: [] };
+  if (!value || typeof value !== "object" || Array.isArray(value)) return base;
+  const perMember = Number(value.monthlyPerMember);
+  const entries = (Array.isArray(value.entries) ? value.entries : [])
+    .filter((e) => e && typeof e === "object" && typeof e.memberId === "string" && (e.type === "in" || e.type === "out") && Number.isFinite(Number(e.amount)) && Number(e.amount) > 0)
+    .map((e) => ({
+      id: typeof e.id === "string" && e.id ? e.id : `${e.at || ""}-${e.memberId}`,
+      memberId: e.memberId,
+      amount: Number(e.amount),
+      type: e.type,
+      note: typeof e.note === "string" ? e.note.slice(0, 200) : "",
+      at: typeof e.at === "string" && e.at ? e.at : new Date(0).toISOString(),
+    }));
+  const computed = entries.reduce((sum, e) => sum + (e.type === "in" ? e.amount : -e.amount), 0);
+  const stored = Number(value.balance);
+  return {
+    enabled: value.enabled === true,
+    monthlyPerMember: Number.isFinite(perMember) && perMember > 0 ? perMember : 0,
+    // Entries are the truth when present; the stored balance is only a
+    // fallback for a fund seeded without entries.
+    balance: entries.length ? computed : (Number.isFinite(stored) && stored > 0 ? stored : 0),
+    entries,
+  };
+}
+
+export function emergencyFund(state) {
+  return normalizeEmergency(state?.emergency);
+}
+
+export function emergencyCollectedThisMonth(state, today = new Date()) {
+  return emergencyFund(state).entries
+    .filter((e) => e.type === "in" && e.at.slice(0, 7) === today.toISOString().slice(0, 7))
+    .reduce((sum, e) => sum + e.amount, 0);
+}
+
+export async function setEmergencySettings(enabled, monthlyPerMember, ledgerId = DEFAULT_LEDGER_ID) {
+  const perMember = Number(monthlyPerMember);
+  if (enabled && (!Number.isFinite(perMember) || perMember < 0)) return false;
+  await mutateLedger((state) => {
+    const current = normalizeEmergency(state.emergency);
+    const emergency = {
+      ...current,
+      enabled: enabled === true,
+      monthlyPerMember: Number.isFinite(perMember) && perMember > 0 ? perMember : 0,
+    };
+    return {
+      emergency,
+      log: withLog(state, logEntry("emergency-settings", {})),
+    };
+  }, ledgerId);
+  return true;
+}
+
+export async function addEmergencyEntry({ memberId, amount, type, note } = {}, ledgerId = DEFAULT_LEDGER_ID) {
+  const cleanAmount = Number(amount);
+  const cleanType = type === "out" ? "out" : "in";
+  if (!memberId || !Number.isFinite(cleanAmount) || cleanAmount <= 0) return false;
+  let added = false;
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === memberId);
+    if (!member) throw new Error("العضو مش موجود");
+    const current = normalizeEmergency(state.emergency);
+    if (!current.enabled) throw new Error("صندوق الطوارئ مش مفعّل");
+    if (cleanType === "out" && cleanAmount > current.balance) return null;
+    const entry = {
+      id: `${Date.now()}-${randomHex(4)}`,
+      memberId,
+      amount: cleanAmount,
+      type: cleanType,
+      note: typeof note === "string" ? note.trim().slice(0, 200) : "",
+      at: new Date().toISOString(),
+    };
+    const entries = [...current.entries, entry];
+    const balance = entries.reduce((sum, e) => sum + (e.type === "in" ? e.amount : -e.amount), 0);
+    added = true;
+    return {
+      emergency: { ...current, entries, balance },
+      log: withLog(state, logEntry(cleanType === "in" ? "emergency-in" : "emergency-out", { memberId, amount: cleanAmount })),
+    };
+  }, ledgerId);
+  return added;
+}
+
+export function normalizeHonours(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((h) => h && typeof h === "object" && Number.isInteger(h.month) && h.month >= 1 && typeof h.memberId === "string" && h.memberId)
+    .map((h) => ({ month: h.month, memberId: h.memberId }));
+}
+
+export function honoursForMember(state, memberId) {
+  return normalizeHonours(state?.honours).filter((h) => h.memberId === memberId);
+}
+
+function countedRatioForMonth(state, memberId, month) {
+  if (isFullPaid(state, memberId, month)) return 1;
+  const due = memberDueAmount(state, memberId, month);
+  if (!(due > 0)) return 0;
+  return Math.min(1, Math.max(0, memberPaidAmount(state, memberId, month) / due));
+}
+
+function reliabilityAtMonth(state, memberId, month) {
+  const currentRatio = countedRatioForMonth(state, memberId, month);
+  let score;
+  if (month > 1) {
+    let paid = 0;
+    let due = 0;
+    for (let m = 1; m < month; m += 1) {
+      const monthDue = memberDueAmount(state, memberId, m);
+      due += monthDue;
+      paid += countedRatioForMonth(state, memberId, m) * monthDue;
+    }
+    score = Math.round(100 * (0.7 * (due > 0 ? paid / due : 0) + 0.3 * currentRatio));
+  } else if (currentRatio >= 1) score = 100;
+  else if (currentRatio > 0) score = Math.round(60 + 40 * currentRatio);
+  else score = 60;
+  return Math.min(100, Math.max(0, score));
+}
+
+function streakEndingAt(state, memberId, month) {
+  let streak = 0;
+  for (let m = month; m >= 1; m -= 1) {
+    if (!isFullPaid(state, memberId, m)) break;
+    streak += 1;
+  }
+  return streak;
+}
+
+// Top member for a month by reliability, then streak, then this month's
+// paid ratio; earliest turn breaks remaining ties deterministically.
+export function topMemberForMonth(state, month = state?.currentMonth) {
+  if (!state || !Array.isArray(state.members) || !Number.isInteger(month) || month < 1) return null;
+  let best = null;
+  for (const member of state.members) {
+    const candidate = {
+      member,
+      score: reliabilityAtMonth(state, member.id, month),
+      streak: streakEndingAt(state, member.id, month),
+      ratio: countedRatioForMonth(state, member.id, month),
+    };
+    if (!best
+      || candidate.score > best.score
+      || (candidate.score === best.score && candidate.streak > best.streak)
+      || (candidate.score === best.score && candidate.streak === best.streak && candidate.ratio > best.ratio)) {
+      best = candidate;
+    }
+  }
+  return best;
+}
+
+export function normalizePayoutSplits(value) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((s) => s && typeof s === "object" && Number.isInteger(s.month) && s.month >= 1 && typeof s.memberId === "string" && s.memberId && Array.isArray(s.parts))
+    .map((s) => ({
+      month: s.month,
+      memberId: s.memberId,
+      parts: s.parts
+        .filter((p) => p && typeof p === "object" && Number.isFinite(Number(p.amount)) && Number(p.amount) > 0 && typeof p.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate))
+        .map((p) => {
+          const part = { amount: Number(p.amount), dueDate: p.dueDate };
+          if (typeof p.paidAt === "string" && p.paidAt) part.paidAt = p.paidAt;
+          return part;
+        }),
+    }))
+    .filter((s) => s.parts.length >= 2 && s.parts.length <= 4);
+}
+
+export function payoutSplitFor(state, month, memberId) {
+  return normalizePayoutSplits(state?.payoutSplits).find((s) => s.month === month && s.memberId === memberId) || null;
+}
+
+function effectiveReceiver(state) {
+  return auctionWinnerMember(state) || state.members[state.currentMonth - 1] || null;
+}
+
+export async function setPayoutSplit(month, memberId, parts, ledgerId = DEFAULT_LEDGER_ID) {
+  if (!Array.isArray(parts) || parts.length < 2 || parts.length > 4) return false;
+  let saved = false;
+  await mutateLedger((state) => {
+    if (month !== state.currentMonth) throw new Error("التقسيم للشهر الحالي بس");
+    const receiver = effectiveReceiver(state);
+    if (!receiver || receiver.id !== memberId) throw new Error("المستلم مش موجود");
+    const total = payoutAmount(state, memberId, true);
+    const cleanParts = parts.map((p) => ({ amount: Number(p.amount), dueDate: typeof p.dueDate === "string" ? p.dueDate : "" }));
+    if (cleanParts.some((p) => !Number.isFinite(p.amount) || p.amount <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(p.dueDate))) throw new Error("أجزاء التقسيم غير صالحة");
+    if (cleanParts.reduce((sum, p) => sum + p.amount, 0) !== total) throw new Error("مجموع الأجزاء لازم يساوي مبلغ القبضة");
+    const existing = payoutSplitFor(state, month, memberId);
+    const merged = cleanParts.map((p, i) => {
+      const prev = existing?.parts[i];
+      return prev && prev.paidAt ? { ...p, paidAt: prev.paidAt } : p;
+    });
+    const rest = normalizePayoutSplits(state.payoutSplits).filter((s) => !(s.month === month && s.memberId === memberId));
+    saved = true;
+    return {
+      payoutSplits: [...rest, { month, memberId, parts: merged }],
+      log: withLog(state, logEntry("payout-split", { memberId, month, amount: total })),
+    };
+  }, ledgerId);
+  return saved;
+}
+
+export async function markPayoutPartPaid(month, memberId, partIndex, paid, ledgerId = DEFAULT_LEDGER_ID) {
+  await mutateLedger((state) => {
+    const splits = normalizePayoutSplits(state.payoutSplits);
+    const split = splits.find((s) => s.month === month && s.memberId === memberId);
+    if (!split || !Number.isInteger(partIndex) || partIndex < 0 || partIndex >= split.parts.length) return null;
+    const parts = split.parts.map((p, i) => {
+      if (i !== partIndex) return p;
+      const next = { amount: p.amount, dueDate: p.dueDate };
+      if (paid) next.paidAt = new Date().toISOString();
+      return next;
+    });
+    return {
+      payoutSplits: splits.map((s) => (s === split ? { ...s, parts } : s)),
+      log: withLog(state, logEntry(paid ? "payout-part-paid" : "payout-part-undo", { memberId, month, amount: parts[partIndex].amount })),
+    };
+  }, ledgerId);
+  return true;
+}
+
+export function normalizeGuarantor(member) {
+  const g = member?.guarantor;
+  if (!g || typeof g !== "object" || Array.isArray(g)) return null;
+  const name = typeof g.name === "string" ? g.name.trim().slice(0, 80) : "";
+  const phone = typeof g.phone === "string" ? g.phone.trim().slice(0, 32) : "";
+  if (!name && !phone) return null;
+  return { name, phone };
+}
+
+export async function updateMemberGuarantor(id, guarantor, ledgerId = DEFAULT_LEDGER_ID) {
+  const name = typeof guarantor?.name === "string" ? guarantor.name.trim().slice(0, 80) : "";
+  const phone = typeof guarantor?.phone === "string" ? guarantor.phone.trim() : "";
+  if (!isValidPhoneInput(phone)) return false;
+  await mutateLedger((state) => {
+    const member = state.members.find((m) => m.id === id);
+    if (!member) throw new Error("العضو مش موجود");
+    if (name || phone) member.guarantor = { name, phone };
+    else delete member.guarantor;
+    return { members: state.members, log: withLog(state, logEntry("guarantor", { memberId: id })) };
   }, ledgerId);
   return true;
 }

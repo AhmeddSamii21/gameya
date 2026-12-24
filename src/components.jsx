@@ -14,6 +14,10 @@ import {
   auctionDiscount,
   normalizePhone,
   formatMoney,
+  normalizeGuarantor,
+  normalizeHonours,
+  honoursForMember,
+  topMemberForMonth,
   ARABIC_MONTHS,
   exportBackup,
   normalizeLedgerId,
@@ -57,6 +61,87 @@ export function StreakBadge({ state, memberId, lang, t }) {
 export function AnomalyChip({ state, memberId, t }) {
   if (!isAnomalyMember(state, memberId)) return null;
   return <span className="chip chip-partial reliability-chip">{t.anomalyNote}</span>;
+}
+
+export function CrownIcon() {
+  return (
+    <svg className="crown-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true">
+      <path d="M3 8.5 7.5 12 12 5l4.5 7L21 8.5 19.8 18H4.2L3 8.5Z" />
+      <rect x="4" y="19" width="16" height="2" rx="1" />
+    </svg>
+  );
+}
+
+// Stage 26 honour board: hidden while no month has been completed yet
+// (empty honours render nothing, so untouched ledgers look identical).
+export function HonourBoard({ state, lang, t, showScore = false }) {
+  const honours = normalizeHonours(state?.honours);
+  if (!honours.length || !Array.isArray(state?.members)) return null;
+  const top = topMemberForMonth(state, state.currentMonth);
+  const nameById = new Map(state.members.map((m) => [m.id, m.name]));
+  return (
+    <section className="card honour-board" aria-label={t.honourTitle}>
+      <h2 className="section-title honour-title">
+        <CrownIcon /> {t.honourTitle}
+      </h2>
+      {top && (
+        <p className="honour-current">
+          <span className="small-muted">{t.honourThisMonth}:</span>{" "}
+          <strong>{top.member.name}</strong>
+          {showScore && <span className="chip chip-paid reliability-chip">{fill(t.reliabilityChip, { label: reliabilityLabel(top.score >= 85 ? "good" : top.score >= 60 ? "sometimes" : "risk", t), score: top.score })}</span>}
+          {top.streak >= 3 && <span className="chip chip-paid reliability-chip">{fill(t.streakBadge, { count: countWords(lang, t, top.streak, "month") })}</span>}
+        </p>
+      )}
+      <div className="honour-list">
+        {[...honours].reverse().map((h, i) => (
+          <div key={`${h.month}-${h.memberId}-${i}`} className="honour-row">
+            <CrownIcon />
+            <span>{fill(t.monthOf, { n: h.month })}</span>
+            <span className="leader-dots" aria-hidden="true" />
+            <span className="member-name">{nameById.get(h.memberId) || h.memberId}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+// Stage 26 guarantor chip: only for unpaid members past the due date.
+// Call sites gate it to editors/owner; slips never render it.
+export function GuarantorChip({ state, member, lang, t }) {
+  const guarantor = normalizeGuarantor(member);
+  if (!guarantor || !state) return null;
+  if (isPaid(state, member.id, state.currentMonth)) return null;
+  const info = dueInfo(state, lang);
+  if (!info || info.diffDays >= 0) return null;
+  const waNumber = normalizePhone(guarantor.phone);
+  const text = fill(t.guarantorWaText, {
+    name: guarantor.name || member.name,
+    ledger: state.name || t.defaultLedgerName,
+    member: member.name,
+    month: state.currentMonth,
+    amount: formatMoney(memberDueAmount(state, member, state.currentMonth)),
+    currency: t.currencyUnit,
+  });
+  return (
+    <span className="guarantor-chip-row">
+      <span className="chip chip-partial reliability-chip">
+        {fill(t.guarantorChip, { name: guarantor.name || member.name })}
+      </span>
+      {waNumber && (
+        <a
+          className="remind-btn guarantor-wa-btn"
+          href={`https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`}
+          target="_blank"
+          rel="noreferrer"
+          aria-label={fill(t.guarantorWaAria, { name: guarantor.name || member.name })}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {t.remindButton}
+        </a>
+      )}
+    </span>
+  );
 }
 import {
   isPushConfigured,
@@ -303,7 +388,7 @@ export function LeaderRow({ label, value, tone }) {
 
 // --- One unpaid member row on Home ---
 
-export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, lateFee = 0, t }) {
+export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, remindText, partialRemaining = 0, lateFee = 0, guarantorNode = null, t }) {
   const note = info?.text ?? t.notPaidYet;
   const tone = info?.tone ?? "muted";
   // Direct chat when the member has a phone; otherwise the picker behavior.
@@ -327,6 +412,7 @@ export function MemberRow({ member, amountLabel, onPay, canEdit = false, info, r
             {fill(t.lateFeeChip, { amount: formatMoney(lateFee), currency: t.currencyUnit })}
           </span>
         )}
+        {guarantorNode}
       </div>
       <span className="member-amount">{amountLabel}</span>
       {canEdit && (
@@ -963,6 +1049,12 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
           label={t.totalPaid}
           value={`${formatMoney(totalPaid)} ${t.currencyUnit}`}
         />
+        {honoursForMember(state, member.id).length > 0 && (
+          <LeaderRow
+            label={fill(t.honoursCount, { count: honoursForMember(state, member.id).length })}
+            value={<CrownIcon />}
+          />
+        )}
         {isOwner && (
           <>
             <LeaderRow
@@ -1120,6 +1212,14 @@ const LOG_ACTION_KEYS = {
   "auction-bid": "logAuctionBid",
   "auction-win": "logAuctionWin",
   "auction-clear": "logAuctionClear",
+  draw: "logDraw",
+  "emergency-settings": "logEmergencySettings",
+  "emergency-in": "logEmergencyIn",
+  "emergency-out": "logEmergencyOut",
+  "payout-split": "logPayoutSplit",
+  "payout-part-paid": "logPayoutPartPaid",
+  "payout-part-undo": "logPayoutPartUndo",
+  guarantor: "logGuarantor",
 };
 
 export function AuditLogSection({ state, lang, t }) {

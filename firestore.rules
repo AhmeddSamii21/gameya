@@ -32,7 +32,8 @@ service cloud.firestore {
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['name', 'monthlyAmount', 'currentMonth',
                'currentMonthLabel', 'dueMode', 'dueDay', 'dueDate',
-               'members', 'payments', 'log', 'lastUpdated']);
+               'members', 'payments', 'log', 'lastUpdated',
+               'drawLog', 'emergency', 'honours', 'payoutSplits']);
       // Owner-admin plan activation (Stage 22): the admin may flip only
       // the plan fields (plus the audit log entry and lastUpdated).
       allow update: if request.auth != null

@@ -1,5 +1,5 @@
 import { STRINGS, fill, monthLabelForLang } from "./i18n";
-import { memberDueAmount, formatMoney } from "./data/store";
+import { memberDueAmount, formatMoney, isSeasonActive, seasonDeferDaysFor } from "./data/store";
 import { currencyConfigFor, longUnitForMode, egpSuffix } from "./currency";
 
 export function buildReminderText(state, member, info, link, lang = "ar") {
@@ -22,6 +22,15 @@ export function buildReminderText(state, member, info, link, lang = "ar") {
       receiverPart,
     }),
   ];
+  
+  // Stage 28: Add deferral note when season is active
+  if (isSeasonActive(state)) {
+    const deferDays = seasonDeferDaysFor(state);
+    if (deferDays > 0) {
+      lines.push(fill(t.seasonReminderNote, { days: deferDays }));
+    }
+  }
+  
   if (info) lines.push(info.label);
   lines.push(fill(t.reminderLedgerLink, { link }));
   lines.push(t.reminderThanks);

@@ -85,6 +85,8 @@ import {
   markPayoutPartPaid,
   normalizeGuarantor,
   updateMemberGuarantor,
+  isSeasonActive,
+  normalizeSeasonConfig,
 } from "./data/store";
 import {
   currentMonthForecast,
@@ -116,6 +118,7 @@ import {
 import { dueInfo } from "./due";
 import { buildReminderText } from "./remind";
 import { useTheme } from "./theme";
+import { useSavingsGoal, expectedFinishDateFor } from "./useSavingsGoal";
 import {
   Header,
   StampCircle,
@@ -564,7 +567,18 @@ function EmergencyFundCard({ state, isOwner = false, onAddEntry, t }) {
 
 // ---------- Home: "/" ----------
 
-function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim, onAddEmergencyEntry, onSavePayoutSplit, onMarkPayoutPartPaid }) {
+// Stage 28 banner text with Arabic day pluralization (1 يوم واحد،
+// 2 يومين، 3–10 أيام، 11+ يومًا). Shown whenever a season is active,
+// regardless of whether a due date is configured.
+function seasonBannerText(t, state) {
+  const { mode, deferDays } = normalizeSeasonConfig(state);
+  const base = mode === "eid" ? "Eid" : "Ramadan";
+  const suffix = deferDays === 1 ? "One" : deferDays === 2 ? "Two" : deferDays <= 10 ? "Few" : "Many";
+  const key = `seasonBanner${base}${suffix}`;
+  return fill(t[key] || t[`seasonBanner${base}`] || "", { days: deferDays });
+}
+
+function Home({ state, canEdit, isOwner, userUid = "", onAdvanceMonth, headerProps, onRecordPayment, onClearPayment, onShareRoot, online, fromCache, lang, t, installCard, ledgerId, pendingClaims, onApproveClaim, onRejectClaim, onAddEmergencyEntry, onSavePayoutSplit, onMarkPayoutPartPaid }) {
   const location = useLocation();
   const [payingMember, setPayingMember] = useState(null);
   const [claimToApprove, setClaimToApprove] = useState(null);
@@ -573,6 +587,8 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
   const [claimBusy, setClaimBusy] = useState(false);
   const [approveAmount, setApproveAmount] = useState("");
   const [approveError, setApproveError] = useState("");
+  const { savings, clearSavings, progress, monthsRemaining } = useSavingsGoal(userUid);
+  const expectedFinishDate = Number.isFinite(monthsRemaining) ? expectedFinishDateFor(monthsRemaining) : null;
 
   function openApprove(claim) {
     const remaining = Math.max(0, memberDueAmount(state, claim.memberId, claim.month) - memberPaidAmount(state, claim.memberId, claim.month));
@@ -673,6 +689,74 @@ function Home({ state, canEdit, isOwner, onAdvanceMonth, headerProps, onRecordPa
               {t.autoAdvanceNotNow}
             </button>
           </div>
+        </section>
+      )}
+
+      {isSeasonActive(state) && (
+        <section className="card auto-advance-banner" role="status" style={{ borderColor: "#ffc400", background: "#fff7e8" }}>
+          <p className="announcement-text">{seasonBannerText(t, state)}</p>
+        </section>
+      )}
+
+      {/* Stage 28: Savings Goal (local-only, per uid) */}
+      {userUid && (
+        <section className="card savings-card">
+          <h2 className="section-title">{t.savingsTitle}</h2>
+          {savings && savings.target > 0 ? (
+            <div className="savings-display">
+              <div className="savings-header">
+                <div className="savings-name">{savings.name || t.savingsTitle}</div>
+                <button
+                  type="button"
+                  className="danger-outline-btn small-btn"
+                  onClick={() => clearSavings()}
+                >
+                  {t.savingsClear}
+                </button>
+              </div>
+              <div className="savings-progress">
+                <div className="progress-bar">
+                  <div
+                    className="progress-fill"
+                    style={{ width: `${Math.min(progress, 100)}%` }}
+                  />
+                </div>
+                <p className="savings-progress-text">
+                  {fill(t.savingsProgressRing, {
+                    current: formatMoney(savings.saved),
+                    target: formatMoney(savings.target),
+                    pct: Math.round(progress),
+                  })}
+                </p>
+              </div>
+              <div className="savings-details">
+                <div className="savings-detail-row">
+                  <span className="savings-label">{t.savingsSaved}:</span>
+                  <span className="savings-value">{formatMoney(savings.saved)}</span>
+                </div>
+                <div className="savings-detail-row">
+                  <span className="savings-label">{t.savingsTarget}:</span>
+                  <span className="savings-value">{formatMoney(savings.target)}</span>
+                </div>
+                <div className="savings-detail-row">
+                  <span className="savings-label">{t.savingsMonthly}:</span>
+                  <span className="savings-value">{formatMoney(savings.monthly)}</span>
+                </div>
+                {expectedFinishDate && (
+                  <div className="savings-detail-row">
+                    <span className="savings-label">{t.savingsExpectedFinish}:</span>
+                    <span className="savings-value">
+                      {expectedFinishDate.toLocaleDateString(lang === "ar" ? "ar-EG" : "en-US")}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="savings-empty">
+              <p>{t.savingsNone}</p>
+            </div>
+          )}
         </section>
       )}
 
@@ -2065,6 +2149,9 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
   const [lateAmount, setLateAmount] = useState(String(state.lateFee?.amount ?? 0));
   const [lateGrace, setLateGrace] = useState(String(state.lateFee?.graceDays ?? 0));
   const [autoAdvanceOn, setAutoAdvanceOn] = useState(state.autoAdvance === true);
+  const initialSeason = normalizeSeasonConfig(state);
+  const [seasonMode, setSeasonMode] = useState(initialSeason.mode);
+  const [seasonDeferDays, setSeasonDeferDays] = useState(String(initialSeason.deferDays));
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const [dirty, setDirty] = useState(false);
@@ -2085,6 +2172,8 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
     state.currencyMode || "EGP",
     state.currencyRate ?? "",
     state.currencyRateUpdatedAt || "",
+    state.season || state.seasonMode || "",
+    state.seasonDeferDays ?? state.deferDays ?? "",
   ].join("|");
   const [prevSnapshot, setPrevSnapshot] = useState(ledgerSnapshot);
   if (ledgerSnapshot !== prevSnapshot) {
@@ -2114,6 +2203,9 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
       setCurrencyMode(syncedCurrency.mode);
       setCurrencyRate(syncedCurrency.rate === null ? "" : String(syncedCurrency.rate));
       setCurrencyRateDate(syncedCurrency.rateUpdatedAt || "");
+      const syncedSeason = normalizeSeasonConfig(state);
+      setSeasonMode(syncedSeason.mode);
+      setSeasonDeferDays(String(syncedSeason.deferDays));
     }
   }
 
@@ -2173,6 +2265,23 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
     if (lateGrace.trim() === "" || !Number.isInteger(lateGraceValue) || lateGraceValue < 0 || lateGraceValue > 365) {
       nextErrors.lateGrace = t.errAmount;
     }
+    // Stage 28: owner-only season fields.
+    let seasonToSave = null;
+    if (isOwner) {
+      const seasonModeValue = seasonMode;
+      if (seasonModeValue !== "none" && seasonModeValue !== "ramadan" && seasonModeValue !== "eid") {
+        nextErrors.seasonMode = t.errSeasonMode;
+      }
+      const seasonDeferDaysValue = Number(seasonDeferDays);
+      if (
+        seasonModeValue !== "none" &&
+        (seasonDeferDaysValue === "" || seasonDeferDaysValue === undefined || seasonDeferDaysValue === null || !Number.isInteger(seasonDeferDaysValue) || seasonDeferDaysValue < 0 || seasonDeferDaysValue > 30)
+      ) {
+        nextErrors.seasonDeferDays = t.errSeasonDeferDays;
+      }
+      // Season to submit to the ledger.
+      seasonToSave = { mode: seasonMode, deferDays: seasonMode === "none" ? 0 : Number(seasonDeferDays) };
+    }
     // Stage 27: owner-only currency + manual rate (never fetched).
     let currencyRateValue = null;
     let currencyRateDateValue = null;
@@ -2208,6 +2317,7 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
             currencyMode,
             currencyRate: currencyMode === "EGP" ? null : currencyRateValue,
             currencyRateUpdatedAt: currencyMode === "EGP" ? null : currencyRateDateValue,
+            ...(seasonToSave && { season: seasonToSave.mode, seasonDeferDays: seasonToSave.deferDays }),
           }
         : {}),
     });
@@ -2492,6 +2602,40 @@ function SettingsDataForm({ state, onSave, canEdit, isOwner = false, lang, t }) 
           {" "}{t.autoAdvanceEnable}
         </label>
       </div>
+      {/* Stage 28: Ramadan/Eid season mode. */}
+      <div className="settings-field">
+        <label htmlFor="settings-season-mode">{t.seasonTitle}</label>
+        <select
+          id="settings-season-mode"
+          className="settings-input"
+          disabled={!canEdit || !isOwner}
+          value={seasonMode}
+          onChange={(e) => { markDirty(); setSeasonMode(e.target.value); }}
+        >
+          <option value="none">{t.seasonNone}</option>
+          <option value="ramadan">{t.seasonRamadan}</option>
+          <option value="eid">{t.seasonEid}</option>
+        </select>
+      </div>
+      {seasonMode !== "none" && (
+        <div className="settings-field">
+          <label htmlFor="settings-season-defer-days">{t.seasonDeferDays}</label>
+          <input
+            id="settings-season-defer-days"
+            className="settings-input"
+            type="number"
+            min="0"
+            max="30"
+            inputMode="numeric"
+            value={seasonDeferDays}
+            aria-invalid={Boolean(seasonMode !== "none" && (Number(seasonDeferDays) < 0 || Number(seasonDeferDays) > 30))}
+            onChange={(e) => { markDirty(); setSeasonDeferDays(e.target.value); }}
+          />
+          <p className="small-muted">{t.seasonDeferDaysDesc}</p>
+          {errors.seasonDeferDays && <p className="field-error">{errors.seasonDeferDays}</p>}
+        </div>
+      )}
+      {errors.seasonMode && <p className="field-error">{errors.seasonMode}</p>}
 
       <button type="submit" className="primary-btn settings-save-btn" disabled={saving || !canEdit}>
         {t.saveData}
@@ -3430,6 +3574,8 @@ function Settings({
   const [modalBusy, setModalBusy] = useState(false);
   const [payingMember, setPayingMember] = useState(null);
   const [qrMember, setQrMember] = useState(null);
+  const { savings, saveSavings, clearSavings } = useSavingsGoal(userUid || "");
+  const savingsDraft = savings || { name: "", target: 0, saved: 0, monthly: 0 };
 
   const month = state.currentMonth;
   const isLastMonth = month >= state.members.length;
@@ -3595,6 +3741,70 @@ function Settings({
           <h3 className="settings-section-title">{t.ledgerDetailsTitle}</h3>
           <SettingsDataForm state={state} onSave={onUpdateSettings} canEdit={canEdit} isOwner={isOwner} lang={lang} t={t} />
         </section>
+
+        {/* Stage 28: Personal Savings Goal */}
+        {userUid && (
+          <section className="card settings-card settings-area-savings">
+            <h3 className="settings-section-title">{t.savingsTitle}</h3>
+            <div className="savings-settings-form">
+              <div className="settings-field">
+                <label htmlFor="savings-name">{t.savingsName}</label>
+                <input
+                  id="savings-name"
+                  className="settings-input"
+                  type="text"
+                  value={savings?.name || ""}
+                  onChange={(e) => saveSavings({ ...savingsDraft, name: e.target.value })}
+                  placeholder={t.savingsName}
+                />
+              </div>
+              <div className="settings-field">
+                <label htmlFor="savings-target">{t.savingsTarget}</label>
+                <input
+                  id="savings-target"
+                  className="settings-input"
+                  type="number"
+                  min="0"
+                  inputMode="decimal"
+                  value={savings?.target || ""}
+                  onChange={(e) => saveSavings({ ...savingsDraft, target: Number(e.target.value) || 0 })}
+                  placeholder={t.savingsTarget}
+                />
+              </div>
+              <div className="settings-field">
+                <label htmlFor="savings-saved">{t.savingsSaved}</label>
+                <input
+                  id="savings-saved"
+                  className="settings-input"
+                  type="number"
+                  min="0"
+                  inputMode="decimal"
+                  value={savings?.saved || ""}
+                  onChange={(e) => saveSavings({ ...savingsDraft, saved: Number(e.target.value) || 0 })}
+                  placeholder={t.savingsSaved}
+                />
+              </div>
+              <div className="settings-field">
+                <label htmlFor="savings-monthly">{t.savingsMonthly}</label>
+                <input
+                  id="savings-monthly"
+                  className="settings-input"
+                  type="number"
+                  min="0"
+                  inputMode="decimal"
+                  value={savings?.monthly || ""}
+                  onChange={(e) => saveSavings({ ...savingsDraft, monthly: Number(e.target.value) || 0 })}
+                  placeholder={t.savingsMonthly}
+                />
+              </div>
+              {savings && (
+                <button type="button" className="danger-outline-btn" onClick={() => clearSavings()}>
+                  {t.savingsClear}
+                </button>
+              )}
+            </div>
+          </section>
+        )}
 
         <section className="card settings-card settings-area-members">
           <h3 className="settings-section-title">{t.membersAndTurnsTitle}</h3>
@@ -4743,6 +4953,7 @@ export default function App() {
                 onApproveClaim={handleApproveClaim}
                 onRejectClaim={handleRejectClaim}
                 isOwner={isOwner}
+                userUid={user?.uid || ""}
                 onAdvanceMonth={handleAdvanceMonth}
                 onAddEmergencyEntry={handleAddEmergencyEntry}
                 onSavePayoutSplit={handleSavePayoutSplit}
@@ -4902,6 +5113,7 @@ export default function App() {
                 onApproveClaim={handleApproveClaim}
                 onRejectClaim={handleRejectClaim}
                 isOwner={isOwner}
+                userUid={user?.uid || ""}
                 onAdvanceMonth={handleAdvanceMonth}
                 onAddEmergencyEntry={handleAddEmergencyEntry}
                 onSavePayoutSplit={handleSavePayoutSplit}

@@ -2371,3 +2371,102 @@ a.manager-btn {
   body.gameya-pdf-mode .pdf-report th,
   body.gameya-pdf-mode .pdf-report td { border: 1px solid #000000; padding: 5px 8px; text-align: start; color: #000000; }
 }
+/* Stage 28: Savings Goal UI styles */
+.savings-card {
+  margin: 16px 0;
+  padding: 20px;
+}
+
+.savings-display {
+  margin-top: 16px;
+}
+
+.savings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 16px;
+}
+
+.savings-name {
+  font-size: 18px;
+  font-weight: bold;
+  color: #1D4E89;
+}
+
+.savings-progress {
+  margin-bottom: 16px;
+}
+
+.progress-bar {
+  height: 12px;
+  background: #e6e9ed;
+  border-radius: 6px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.progress-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #1D4E89 0%, #3E8A63 100%);
+  border-radius: 6px;
+  transition: width 0.3s ease;
+}
+
+.savings-progress-text {
+  font-size: 14px;
+  color: #66707A;
+  margin: 0;
+}
+
+.savings-details {
+  margin-top: 16px;
+  padding: 16px;
+  background: #f8f9fa;
+  border-radius: 12px;
+}
+
+.savings-detail-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 14px;
+}
+
+.savings-label {
+  color: #66707A;
+}
+
+.savings-value {
+  color: #1D4E89;
+  font-weight: 500;
+}
+
+.savings-empty {
+  text-align: center;
+  padding: 20px;
+}
+
+.savings-empty p {
+  color: #66707A;
+  margin-bottom: 16px;
+}
+
+.small-btn {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
+/* Mobile responsive */
+@media (max-width: 600px) {
+  .savings-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+  
+  .savings-detail-row {
+    flex-direction: column;
+    gap: 4px;
+  }
+}

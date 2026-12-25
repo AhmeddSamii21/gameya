@@ -157,6 +157,8 @@ function seedState() {
     dueMode: "none",
     dueDay: null,
     dueDate: null,
+    season: "none",
+    seasonDeferDays: 0,
     lastUpdated: Date.now(),
     members: [
       { id: "m1", name: "محمد علي" },
@@ -351,21 +353,51 @@ export function memberBaseDue(state, memberOrId) {
   return monthly * memberShare(resolveMember(state, memberOrId));
 }
 
+// --- Stage 28: Ramadan/Eid season mode ------------------------------------
+// season is "none" | "ramadan" | "eid" (legacy seasonMode also accepted) and
+// seasonDeferDays (legacy deferDays) is an integer 0-30. When a season is
+// active, the effective due date shifts later by deferDays days for
+// reminders, late fees, forecasts and anomaly checks. Recorded payments
+// are never rewritten. With season "none" the shift is 0 and every
+// calculation renders exactly as before.
+export const SEASON_MODES = ["none", "ramadan", "eid"];
+
+export function normalizeSeasonConfig(source) {
+  const rawMode = source?.season ?? source?.seasonMode;
+  const mode = SEASON_MODES.includes(rawMode) ? rawMode : "none";
+  const rawDays = source?.seasonDeferDays ?? source?.deferDays;
+  const days = Number(rawDays);
+  const deferDays =
+    mode !== "none" && Number.isInteger(days) && days >= 0 && days <= 30 ? days : 0;
+  return { mode, deferDays };
+}
+
+export function seasonDeferDaysFor(state) {
+  return normalizeSeasonConfig(state).deferDays;
+}
+
+export function isSeasonActive(state) {
+  return normalizeSeasonConfig(state).mode !== "none";
+}
+
 export function computeDueDate(state, today = new Date()) {
   if (!state || !today || Number.isNaN(today.getTime())) return null;
+  let due = null;
   if (state.dueMode === "fixed") {
     const day = Number(state.dueDay);
     if (!Number.isInteger(day) || day < 1 || day > 31) return null;
     const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate();
-    return new Date(today.getFullYear(), today.getMonth(), Math.min(day, lastDay));
-  }
-  if (state.dueMode === "date" && typeof state.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.dueDate)) {
+    due = new Date(today.getFullYear(), today.getMonth(), Math.min(day, lastDay));
+  } else if (state.dueMode === "date" && typeof state.dueDate === "string" && /^\d{4}-\d{2}-\d{2}$/.test(state.dueDate)) {
     const [year, monthIdx, day] = state.dueDate.split("-").map(Number);
     const parsed = new Date(year, monthIdx - 1, day);
     if (parsed.getFullYear() !== year || parsed.getMonth() !== monthIdx - 1 || parsed.getDate() !== day) return null;
-    return parsed;
+    due = parsed;
   }
-  return null;
+  if (!due) return null;
+  const shift = seasonDeferDaysFor(state);
+  if (shift > 0) due = new Date(due.getFullYear(), due.getMonth(), due.getDate() + shift);
+  return due;
 }
 
 export function normalizeLateFee(value) {
@@ -508,6 +540,62 @@ export function isFullPaid(state, memberId, month = state.currentMonth) {
 export function isPartialPaid(state, memberId, month = state.currentMonth) {
   const amount = memberPaidAmount(state, memberId, month);
   return amount > 0 && !isFullPaid(state, memberId, month);
+}
+
+// --- Stage 28: completion certificate eligibility ---------------------------
+// The ledger is finished once its last month is fully settled by everyone
+// (there is no stored finished flag; advanceMonth stops at the last month).
+export function isLedgerFinished(state) {
+  if (!state || !Array.isArray(state.members) || state.members.length === 0) return false;
+  if (state.currentMonth > state.members.length) return true;
+  if (state.currentMonth !== state.members.length) return false;
+  return state.members.every((m) => isFullPaid(state, m.id, state.currentMonth));
+}
+
+export function memberReceived(state, memberId) {
+  if (!state || !Array.isArray(state.members)) return false;
+  const index = state.members.findIndex((m) => m.id === memberId);
+  if (index === -1) return false;
+  return index + 1 < state.currentMonth;
+}
+
+export function memberCompletedAllMonths(state, memberId) {
+  if (!state || !Array.isArray(state.members) || state.members.length === 0) return false;
+  if (!state.members.some((m) => m.id === memberId)) return false;
+  for (let m = 1; m <= state.members.length; m += 1) {
+    if (!isFullPaid(state, memberId, m)) return false;
+  }
+  return true;
+}
+
+export function memberMonthsCompleted(state, memberId) {
+  if (!state || !Array.isArray(state.members)) return 0;
+  let count = 0;
+  for (let m = 1; m <= state.members.length; m += 1) {
+    if (isFullPaid(state, memberId, m)) count += 1;
+  }
+  return count;
+}
+
+export function memberTotalPaidAmount(state, memberId) {
+  if (!state || !Array.isArray(state.members)) return 0;
+  let total = 0;
+  for (let m = 1; m <= state.members.length; m += 1) {
+    total += memberPaidAmount(state, memberId, m);
+  }
+  return total;
+}
+
+// A certificate is shown when the ledger finished or the member already
+// received their turn; the owner may also issue one for any member who
+// completed all months, even before then.
+export function certificateEligible(state, memberId, isOwner = false) {
+  if (!state || !Array.isArray(state.members)) return false;
+  if (!state.members.some((m) => m.id === memberId)) return false;
+  if (isLedgerFinished(state)) return true;
+  if (memberReceived(state, memberId)) return true;
+  if (isOwner && memberCompletedAllMonths(state, memberId)) return true;
+  return false;
 }
 
 // --- Member phones -------------------------------------------------------
@@ -731,6 +819,8 @@ export async function updateSettings({
   currencyMode,
   currencyRate,
   currencyRateUpdatedAt,
+  season,
+  seasonDeferDays,
 }, ledgerId = DEFAULT_LEDGER_ID) {
   const cleanName = typeof name === "string" ? name.trim() : "";
   const amount = Number(monthlyAmount);
@@ -799,6 +889,26 @@ export async function updateSettings({
       cleanCurrency = { mode, rate, rateUpdatedAt: rateDate };
     }
   }
+  // Stage 28: Ramadan/Eid season — owner-only, validated, and audited when
+  // it toggles. Undefined preserves what the ledger already stores.
+  let cleanSeason = null;
+  if (season !== undefined || seasonDeferDays !== undefined) {
+    const rawMode = season === undefined ? undefined : season;
+    if (rawMode !== undefined && !SEASON_MODES.includes(rawMode)) {
+      throw new Error("وضع الموسم غير صالح");
+    }
+    if (seasonDeferDays !== undefined) {
+      const days = Number(seasonDeferDays);
+      if (!Number.isInteger(days) || days < 0 || days > 30) {
+        throw new Error("أيام التأجيل غير صالحة");
+      }
+    }
+    const candidate = normalizeSeasonConfig({
+      season: rawMode,
+      seasonDeferDays,
+    });
+    cleanSeason = { mode: candidate.mode, deferDays: candidate.deferDays };
+  }
   await mutateLedger((state) => {
     if (
       !Number.isInteger(month) ||
@@ -813,6 +923,20 @@ export async function updateSettings({
       nextCurrency.mode !== prevCurrency.mode ||
       nextCurrency.rate !== prevCurrency.rate ||
       nextCurrency.rateUpdatedAt !== prevCurrency.rateUpdatedAt;
+    
+    // Season changes are audited (if not missing).
+    const prevSeason = normalizeSeasonConfig(state);
+    // Partial update (only deferDays passed) keeps the stored mode.
+    const nextSeason = cleanSeason
+      ? season === undefined
+        ? { mode: prevSeason.mode, deferDays: prevSeason.mode === "none" ? 0 : Number(seasonDeferDays) }
+        : cleanSeason
+      : prevSeason;
+    const seasonChanged =
+      cleanSeason &&
+      (nextSeason.mode !== prevSeason.mode ||
+        nextSeason.deferDays !== prevSeason.deferDays);
+
     let nextLog = withLog(state, logEntry("settings", { month }));
     if (currencyChanged) {
       const currencyLog = validLogEntries(nextLog);
@@ -827,6 +951,19 @@ export async function updateSettings({
         }),
       );
       nextLog = currencyLog.slice(-200);
+    }
+    if (seasonChanged) {
+      const seasonLog = validLogEntries(nextLog);
+      seasonLog.push(
+        logEntry("season-settings", {
+          month,
+          season: nextSeason.mode,
+          deferDays: nextSeason.deferDays,
+          previousSeason: prevSeason.mode,
+          previousDeferDays: prevSeason.deferDays,
+        }),
+      );
+      nextLog = seasonLog.slice(-200);
     }
     return {
       name: cleanName,
@@ -843,6 +980,9 @@ export async function updateSettings({
       currencyMode: nextCurrency.mode,
       currencyRate: nextCurrency.rate,
       currencyRateUpdatedAt: nextCurrency.rateUpdatedAt,
+      // Stage 28: preserved unless passed; season change is audited.
+      season: nextSeason.mode,
+      seasonDeferDays: nextSeason.deferDays,
       log: nextLog,
     };
   }, ledgerId);

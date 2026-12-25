@@ -21,6 +21,9 @@ import {
   ARABIC_MONTHS,
   exportBackup,
   normalizeLedgerId,
+  certificateEligible,
+  memberMonthsCompleted,
+  memberTotalPaidAmount,
 } from "./data/store";
 import { monthLabelForLang } from "./i18n";
 import {
@@ -1147,6 +1150,134 @@ export function MemberProfile({ state, lang, t, showToast, isOwner = false }) {
         )}
       </section>
 
+      {/* Stage 28: Certificate button */}
+      {certificateEligible(state, member.id, isOwner) && (
+        <section className="card">
+          <div className="slip-pay-row">
+            <p className="slip-pay-text" style={{ flex: 1 }}>
+              {isOwner ? t.certificateOwnerTitle : t.certificateTitle}
+            </p>
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => {
+                const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+                const printWindow = window.open("", "_blank");
+                if (printWindow) {
+                  const printContent = `
+<!DOCTYPE html>
+<html lang="${esc(lang)}" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <title>${esc(t.certificateTitle)} - ${esc(member.name)}</title>
+  <style>
+    @page { size: A4 landscape; margin: 15mm; }
+    body {
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      margin: 0;
+      padding: 20px;
+      color: #1F2933;
+      direction: rtl;
+    }
+    .certificate {
+      border: 3px solid #1D4E89;
+      border-radius: 15px;
+      padding: 40px;
+      background: linear-gradient(135deg, #f8f9fa 0%, #ffffff 100%);
+      box-shadow: 0 8px 25px rgba(0,0,0,0.15);
+      min-height: 170mm;
+    }
+    .header {
+      text-align: center;
+      border-bottom: 3px solid #1D4E89;
+      padding-bottom: 20px;
+      margin-bottom: 30px;
+    }
+    .title {
+      font-size: 32px;
+      font-weight: bold;
+      color: #1D4E89;
+      margin: 0;
+    }
+    .subtitle {
+      font-size: 18px;
+      color: #666;
+      margin-top: 10px;
+    }
+    .content {
+      margin: 30px 0;
+    }
+    .name {
+      font-size: 28px;
+      font-weight: bold;
+      color: #1D4E89;
+      margin: 20px 0;
+      text-align: center;
+    }
+    .details {
+      margin: 20px 0;
+      padding: 20px;
+      background: #f8f9fa;
+      border-radius: 10px;
+    }
+    .details p {
+      margin: 8px 0;
+      font-size: 16px;
+    }
+    .details strong {
+      color: #1D4E89;
+    }
+    .footer {
+      text-align: center;
+      margin-top: 40px;
+      padding-top: 20px;
+      border-top: 2px solid #ddd;
+    }
+    .date {
+      font-size: 14px;
+      color: #666;
+      margin: 0;
+    }
+    @media print {
+      body { margin: 0; padding: 0; }
+      .certificate { border: none; box-shadow: none; background: white; }
+    }
+  </style>
+</head>
+<body>
+  <div class="certificate">
+    <div class="header">
+      <h1 class="title">شهادة إتمام</h1>
+      <p class="subtitle">Certificate of Completion</p>
+    </div>
+    <div class="content">
+      <p class="name">${esc(member.name)}</p>
+      <div class="details">
+        <p><strong>المشروع:</strong> ${esc(state.name || "")}</p>
+        <p><strong>الإجمالي المدفوع:</strong> ${esc(formatDual(memberTotalPaidAmount(state, member.id), state, t))}</p>
+        <p><strong>الأشهر المكتملة:</strong> ${memberMonthsCompleted(state, member.id)} من ${state.members.length}</p>
+        <p><strong>التاريخ:</strong> ${esc(new Date().toLocaleDateString(lang === "ar" ? "ar-EG" : "en-US"))}</p>
+      </div>
+    </div>
+    <div class="footer">
+      <p class="date">تم الإصدار في ${new Date().toLocaleDateString("ar-EG")} - ${new Date().toLocaleDateString("en-US")}</p>
+    </div>
+  </div>
+</body>
+</html>
+                  `;
+                  printWindow.document.write(printContent);
+                  printWindow.document.close();
+                  printWindow.print();
+                }
+              }}
+            >
+              {t.certificateButton}
+            </button>
+          </div>
+        </section>
+      )}
+
       <PushRemindersCard ledgerId={ledgerId} memberId={member.id} lang={lang} t={t} showToast={showToast} />
 
       <section className="card roles-card">
@@ -1263,6 +1394,7 @@ const LOG_ACTION_KEYS = {
   "payout-part-paid": "logPayoutPartPaid",
   "payout-part-undo": "logPayoutPartUndo",
   guarantor: "logGuarantor",
+  "season": "logSeason",
   "currency-rate": "logCurrencyRate",
 };
 
@@ -1297,6 +1429,10 @@ export function AuditLogSection({ state, lang, t }) {
               if (entry.rate) {
                 parts.push(fill(t.logCurrencyRateDetail, { rate: formatMoney(entry.rate), date: entry.rateUpdatedAt || "" }));
               }
+            }
+            if (entry.action === "season-settings") {
+              const seasonLabel = t[`season${entry.season.charAt(0).toUpperCase() + entry.season.slice(1)}`];
+              parts.push(fill(t.logSeasonDetail, { season: seasonLabel, days: entry.deferDays }));
             }
             const when = entry.at
               ? new Date(entry.at).toLocaleString(locale)
